@@ -115,25 +115,28 @@ while read -r path; do paths+=("$path"); done <<< "$read_paths"
 
 # Flux Kustomizations and the sources they may read, declared in the pull request tree
 # (only where the cluster's render goes, with <cluster-path>), read once:
-# [{kind, namespace, name, source}], source being a Kustomization's sourceRef
+# [{kind, namespace, name, path, source}], path and source being a Kustomization's spec.path
+# and sourceRef
 declarations=$(flux_files "${paths[@]}" |
   while read -r file; do
     yq ea -o json -I0 'select(tag == "!!map" and ((.kind == "Kustomization"
         and ((.apiVersion // "") | test("^kustomize\\.toolkit\\.fluxcd\\.io/")))
         or .kind == "GitRepository" or .kind == "OCIRepository" or .kind == "Bucket" or .kind == "ExternalArtifact"))
       | (.metadata.namespace // "") as $ns
-      | {"kind": .kind, "namespace": $ns, "name": .metadata.name, "source": {"kind": (.spec.sourceRef.kind // "GitRepository"),
+      | {"kind": .kind, "namespace": $ns, "name": .metadata.name, "path": (.spec.path // ""), "source": {"kind": (.spec.sourceRef.kind // "GitRepository"),
           "namespace": (.spec.sourceRef.namespace // $ns), "name": (.spec.sourceRef.name // "")}}' "$file" 2> /dev/null || true
   done | jq -sc .)
 
 # Flux source of a Kustomization as declared<TAB>kind<TAB>name, from its object in the
 # pull request tree; declared is true when the tree also declares that source. An object
-# without a namespace matches any, a parent kustomization.yaml may set it. The name comes
-# last: read with a tab IFS, an empty field in the middle would shift the others.
-source_of() { # <namespace> <name>
-  jq -r --arg ns "$1" --arg name "$2" '. as $all
+# without a namespace matches any, a parent kustomization.yaml may set it. Another cluster
+# of the repository may declare one with the same name: the one with the same path wins.
+# The name comes last: read with a tab IFS, an empty field in the middle would shift the others.
+source_of() { # <namespace> <name> <path>
+  jq -r --arg ns "$1" --arg name "$2" --arg path "$3" '. as $all
     | [.[] | select(.kind == "Kustomization" and .name == $name and (.namespace == $ns or .namespace == ""))]
-    | sort_by(.namespace != $ns) | .[0].source // empty
+    | sort_by([(.path | ltrimstr("./") | rtrimstr("/") | if . == "." then "" else . end) != $path, .namespace != $ns])
+    | .[0].source // empty
     | . as $s | [(any($all[]; .kind == $s.kind and .name == $s.name
       and (.namespace == $s.namespace or .namespace == "")) | tostring), .kind, .name]
     | @tsv' <<< "$declarations"
@@ -164,7 +167,7 @@ jq -r '[if type == "array" then .[] else . end | .changes // [] | .[] | .parent
   | select(.kind == "Kustomization")] | unique_by([.namespace, .name])[]
   | [(.namespace // ""), .name, (.path // "" | ltrimstr("./") | rtrimstr("/") | if . == "." then "" else . end)] | @tsv' "$ks" |
   while IFS=$'\t' read -r ns name path; do
-    IFS=$'\t' read -r sdeclared skind sname < <(source_of "$ns" "$name") || sdeclared='' skind='' sname=''
+    IFS=$'\t' read -r sdeclared skind sname < <(source_of "$ns" "$name" "$path") || sdeclared='' skind='' sname=''
     # Whole output first: `head` closing the pipe early would kill the script under pipefail
     remote=$({ remotes "$pr" "$path" 0; remotes "$base" "$path" 0; } | sed -n 1p)
     # flate renders an ExternalArtifact (an ArtifactGenerator output) or a declared OCI or

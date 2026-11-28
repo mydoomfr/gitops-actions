@@ -107,6 +107,51 @@
        new: {metadata: {annotations: {helm.sh/hook: pre-upgrade}}, spec: {template: {spec: {containers: [{image: h:2}]}}}}}
   expect: []
 
+- name: a HelmRelease Job without a hook annotation fails like any Job
+  refs: [H4, K3]
+  changes:
+    - {kind: Job, parent: HelmRelease/chart, old: {spec: {template: {spec: {containers: [{image: h:1}]}}}},
+       new: {spec: {template: {spec: {containers: [{image: h:2}]}}}}}
+  expect:
+    - 'immutable-field Job apps/x (HelmRelease flux-system/chart): `spec.template` changed'
+  routine: false
+
+- name: writing out a default the API server fills changes nothing
+  refs: [K11, K1, K3, K4]
+  changes:
+    - {kind: PersistentVolumeClaim, old: {spec: {accessModes: [ReadWriteOnce]}},
+       new: {spec: {accessModes: [ReadWriteOnce], volumeMode: Filesystem}}}
+    - {kind: StatefulSet, old: {spec: {volumeClaimTemplates: [{spec: {accessModes: [ReadWriteOnce]}}]}},
+       new: {spec: {podManagementPolicy: OrderedReady, volumeClaimTemplates: [{spec: {accessModes: [ReadWriteOnce], volumeMode: Filesystem}}]}}}
+    - {kind: Job, old: {spec: {template: {spec: {containers: [{image: j:1}]}}}},
+       new: {spec: {completions: 1, parallelism: 1, completionMode: NonIndexed, template: {spec: {containers: [{image: j:1}]}}}}}
+    - {kind: StatefulSet, name: empty-policy, old: {spec: {}}, new: {spec: {podManagementPolicy: ''}}}
+    - {kind: PersistentVolumeClaim, name: null-mode, old: {spec: {volumeMode: Filesystem}}, new: {spec: {volumeMode: null}}}
+  expect: []
+
+- name: the completions of a Job follow the fields the manifest sets, as applied
+  refs: [K11, K3]
+  changes:
+    - {kind: Job, name: set-parallelism, old: {spec: {suspend: true, template: {}}}, new: {spec: {suspend: true, parallelism: 2, template: {}}}}
+    - {kind: Job, name: drop-parallelism, old: {spec: {parallelism: 2, template: {}}}, new: {spec: {template: {}}}}
+    - {kind: Job, name: drop-completions, old: {spec: {completions: 3, parallelism: 3, template: {}}}, new: {spec: {parallelism: 3, template: {}}}}
+    - {kind: Job, name: back-to-default, old: {spec: {completions: 3, template: {}}}, new: {spec: {template: {}}}}
+  expect:
+    - 'immutable-field Job apps/back-to-default (Kustomization flux-system/apps): `spec.completions` changed'
+    - 'immutable-field Job apps/drop-completions (Kustomization flux-system/apps): `spec.completions` changed'
+    - 'immutable-field Job apps/drop-parallelism (Kustomization flux-system/apps): `spec.completions` changed'
+
+- name: a value other than the default still fails
+  refs: [K11, K1, K3, K4]
+  changes:
+    - {kind: PersistentVolumeClaim, old: {spec: {}}, new: {spec: {volumeMode: Block}}}
+    - {kind: StatefulSet, old: {spec: {}}, new: {spec: {podManagementPolicy: Parallel}}}
+    - {kind: Job, old: {spec: {template: {}}}, new: {spec: {completions: 3, template: {}}}}
+  expect:
+    - 'immutable-field Job apps/x (Kustomization flux-system/apps): `spec.completions` changed'
+    - 'immutable-field PersistentVolumeClaim apps/x (Kustomization flux-system/apps): `spec.volumeMode` changed'
+    - 'immutable-field StatefulSet apps/x (Kustomization flux-system/apps): `spec.podManagementPolicy` changed'
+
 - name: the TTL of the Job in the cluster lets Flux create the new one later
   refs: [K3, K9]
   changes:
@@ -619,3 +664,15 @@
     - {kind: PodTemplate, new: {template: {spec: {containers: [{name: tool, securityContext: {privileged: true}}]}}}}
   expect:
     - 'privileged PodTemplate apps/x (Kustomization flux-system/apps): container `tool` runs privileged'
+
+- name: fields of an unexpected type are read without error
+  refs: [S2]
+  changes:
+    - {kind: GrafanaNotificationTemplate, apiVersion: grafana.integreatly.org/v1beta1,
+       old: {spec: {template: '{{ define "a" }}', jobTemplate: [a]}}, new: {spec: {template: '{{ define "b" }}', jobTemplate: [b]}}}
+    - {kind: Widget, apiVersion: example.com/v1, old: {template: x}, new: {template: y}}
+    - {kind: Job, name: odd-spec, old: {spec: x}, new: {spec: {completions: 2}}}
+    - {kind: Job, name: odd-annotations, parent: HelmRelease/chart, old: {spec: {}},
+       new: {metadata: {annotations: {helm.sh/hook: pre-install, helm.sh/hook-delete-policy: 3}}, spec: {}}}
+  expect: []
+  routine: false
