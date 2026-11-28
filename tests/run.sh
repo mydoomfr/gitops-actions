@@ -237,6 +237,12 @@ check "explains each rule found once" bash -c \
 check "annotates the run with every warning" bash -c \
   '[[ $(grep -c "^::warning title=" annotations.txt) == 4 ]] &&
   grep -qF "::warning title=not-pruned::ConfigMap apps/a (Kustomization flux-system/legacy): removed from git" annotations.txt'
+mkdir broken-lib && cp "$lib"/* broken-lib/
+echo 'def lint: error("broken"); def routine: error("broken");' > broken-lib/flux-lint.jq
+check "a failing lint only warns and leaves the comment" bash -c \
+  'KS_PRUNE=prune.json broken-lib/flux-diff-comment.sh lint.json 2> broken.txt &&
+  grep -q "^::warning::the flux-diff lint failed" broken.txt && ! grep -q "CAUTION\|Routine update" comment.md &&
+  grep -q "ConfigMap" comment.md'
 MAX_LINT=2 RUN_URL=https://example.com/run KS_PRUNE=prune.json "$lib/flux-diff-comment.sh" lint.json 2> /dev/null
 check "caps the warnings and links the rest" bash -c \
   '[[ $(grep -c "^| \`.*\` | \`Kustomization flux-system/.*\` | \`" comment.md) == 2 ]] && grep -q "^_2 more in the \[run logs\](https://example.com/run)\._$" comment.md'

@@ -28,8 +28,9 @@ def flux_set($sides; $key; $value): any($sides[] | objects | .metadata | (.label
 
 # A Helm hook that Helm deletes before creating it again: its delete policy, before-hook-
 # creation by default, or hook-succeeded once it ran (H4)
-def hook_recreated: .parent.kind == "HelmRelease" and (.new.metadata.annotations["helm.sh/hook"] | type) == "string"
-  and ((.new.metadata.annotations["helm.sh/hook-delete-policy"] // "before-hook-creation") | split(",")
+def hook_recreated: (.new.metadata.annotations | objects // {}) as $a
+  | .parent.kind == "HelmRelease" and ($a["helm.sh/hook"] | type) == "string"
+  and (($a["helm.sh/hook-delete-policy"] | strings // "before-hook-creation") | split(",")
     | any(.[]; gsub("\\s"; "") | IN("before-hook-creation", "hook-succeeded")));
 
 # A Kubernetes quantity in bytes, nothing when it does not parse
@@ -41,23 +42,32 @@ def bytes: capture("^(?<n>[0-9]+(\\.[0-9]+)?)(?<u>Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)
 # the fields immutable compares: writing a default out, or dropping it, changes nothing (K11)
 def defaulted:
   def spec_with(f): if (.spec // {} | type) == "object" then .spec = (.spec // {} | f) else . end;
-  def claim: {volumeMode: "Filesystem"} + .;
+  def claim: .volumeMode //= "Filesystem";
   if is("apps"; ["StatefulSet"]) then
-    (.old, .new) |= spec_with({podManagementPolicy: "OrderedReady"} + .
+    (.old, .new) |= spec_with(.podManagementPolicy |= (if . == null or . == "" then "OrderedReady" else . end)
       | if (.volumeClaimTemplates | type) == "array" then
           .volumeClaimTemplates |= map(if type == "object" and (.spec // {} | type) == "object"
             then .spec = (.spec // {} | claim) else . end)
         else . end)
+  # completions is 1 only when neither it nor parallelism is set. The new side is the Job in
+  # the cluster once the manifest is applied: a field the old manifest left out keeps the
+  # value the API server gave it, one it set and the new one drops is defaulted again
   elif is("batch"; ["Job"]) then
-    (.old, .new) |= spec_with(if .completions == null and .parallelism == null then .completions = 1 else . end
-      | {parallelism: 1, completionMode: "NonIndexed"} + .)
+    def job: (if .completions == null and .parallelism == null then .completions = 1 else . end)
+      | .parallelism //= 1 | .completionMode //= "NonIndexed";
+    (.old.spec | objects // {}) as $old
+    | ($old | job) as $live
+    | .old |= spec_with(job)
+    | .new |= spec_with(reduce ("completions", "parallelism") as $k (.;
+        if .[$k] == null and $old[$k] == null and $live[$k] != null then .[$k] = $live[$k] else . end) | job)
   elif is(""; ["PersistentVolumeClaim"]) then (.old, .new) |= spec_with(claim)
   else . end;
 
 # Updates the API server refuses: the apply fails, and the reconciliation with it, until
 # the object is deleted and recreated
 def immutable:
-  select(.status == "changed" and (.old | type) == "object" and (.new | type) == "object")
+  select(.status == "changed" and (.old | type) == "object" and (.new | type) == "object"
+    and all(.old.spec, .new.spec; type | IN("object", "null")))
   | defaulted
   | is(""; ["PersistentVolumeClaim"]) as $pvc
   # kustomize-controller reads it on the manifest or on the object in the cluster;
