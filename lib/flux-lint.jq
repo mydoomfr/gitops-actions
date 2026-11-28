@@ -28,7 +28,7 @@ def flux_set($sides; $key; $value): any($sides[] | objects | .metadata | (.label
 
 # A Helm hook that Helm deletes before creating it again: its delete policy, before-hook-
 # creation by default, or hook-succeeded once it ran (H4)
-def hook_recreated: .parent.kind == "HelmRelease" and (.new.metadata.annotations["helm.sh/hook"] | strings) != null
+def hook_recreated: .parent.kind == "HelmRelease" and (.new.metadata.annotations["helm.sh/hook"] | type) == "string"
   and ((.new.metadata.annotations["helm.sh/hook-delete-policy"] // "before-hook-creation") | split(",")
     | any(.[]; gsub("\\s"; "") | IN("before-hook-creation", "hook-succeeded")));
 
@@ -37,10 +37,28 @@ def bytes: capture("^(?<n>[0-9]+(\\.[0-9]+)?)(?<u>Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)
   | (.n | tonumber) * ({"": 1, k: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18,
       Ki: pow(2; 10), Mi: pow(2; 20), Gi: pow(2; 30), Ti: pow(2; 40), Pi: pow(2; 50), Ei: pow(2; 60)}[.u // ""]);
 
+# Both sides with the defaults the API server fills before it validates an update, for
+# the fields immutable compares: writing a default out, or dropping it, changes nothing (K11)
+def defaulted:
+  def spec_with(f): if (.spec // {} | type) == "object" then .spec = (.spec // {} | f) else . end;
+  def claim: {volumeMode: "Filesystem"} + .;
+  if is("apps"; ["StatefulSet"]) then
+    (.old, .new) |= spec_with({podManagementPolicy: "OrderedReady"} + .
+      | if (.volumeClaimTemplates | type) == "array" then
+          .volumeClaimTemplates |= map(if type == "object" and (.spec // {} | type) == "object"
+            then .spec = (.spec // {} | claim) else . end)
+        else . end)
+  elif is("batch"; ["Job"]) then
+    (.old, .new) |= spec_with(if .completions == null and .parallelism == null then .completions = 1 else . end
+      | {parallelism: 1, completionMode: "NonIndexed"} + .)
+  elif is(""; ["PersistentVolumeClaim"]) then (.old, .new) |= spec_with(claim)
+  else . end;
+
 # Updates the API server refuses: the apply fails, and the reconciliation with it, until
 # the object is deleted and recreated
 def immutable:
   select(.status == "changed" and (.old | type) == "object" and (.new | type) == "object")
+  | defaulted
   | is(""; ["PersistentVolumeClaim"]) as $pvc
   # kustomize-controller reads it on the manifest or on the object in the cluster;
   # helm-controller never recreates (F1, F2)
@@ -185,9 +203,10 @@ def removals($ctx; $kinds):
          detail: "removed from git but left in the cluster, where nothing manages \(if length == 1 then "it" else "them" end) any more"});
 
 # Every pod spec of an object: a Pod, a workload template, a CronJob job template, a
-# PodTemplate, which keeps it outside spec
-def pod_specs: (.spec | objects | ., (.template.spec, .jobTemplate.spec.template.spec | objects)),
-  (.template.spec | objects);
+# PodTemplate, which keeps it outside spec. A custom resource may give these keys any type
+def pod_specs: (.spec | objects | ., (.template | objects | .spec | objects),
+    (.jobTemplate | objects | .spec | objects | .template | objects | .spec | objects)),
+  (.template | objects | .spec | objects);
 # Names of the privileged containers of a manifest. Ephemeral containers cannot be set in
 # a manifest, only through the API (S1, S2)
 def privileged_containers: [objects | pod_specs | (.containers, .initContainers)

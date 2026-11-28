@@ -59,13 +59,17 @@ jq --slurpfile ks <(if [[ -n $KS_PRUNE ]]; then cat "$KS_PRUNE"; else echo '[]';
 # with the kinds of producer it covers, to name only their skipped kinds
 routine='{"routine": false}'
 if [[ -z $PARTIAL && $KS_MODE != none ]]; then
+  # The lint must never cost the diff comment: on an error, no label
   routine=$(jq -c -L "$lib" 'include "flux-lint"; {routine: (.suppressed == [] and routine),
-    producers: [.changes[].parent.kind] | unique}' "$work/lint-input.json")
+    producers: [.changes[].parent.kind] | unique}' "$work/lint-input.json") || routine='{"routine": false}'
 fi
 if [[ $LINT == false ]]; then
   echo '[]' > "$work/lint.json"
 else
-  jq -L "$lib" 'include "flux-lint"; lint' "$work/lint-input.json" > "$work/lint.json"
+  if ! jq -L "$lib" 'include "flux-lint"; lint' "$work/lint-input.json" > "$work/lint.json"; then
+    echo "::warning::the flux-diff lint failed, the comment goes without its warnings: please report it" >&2
+    echo '[]' > "$work/lint.json"
+  fi
   # Annotations on the run, every warning even when the comment lists only MAX_LINT
   jq -r '.[] | "::warning title=\(.rule)::\(.resource) (\(.parent)): \(.detail)"' "$work/lint.json" >&2
 fi

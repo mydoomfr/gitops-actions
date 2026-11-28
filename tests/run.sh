@@ -424,6 +424,12 @@ printf 'resources:\n  - ../../infra/sources/oci.yaml\n  - apps.yaml\n' > pr/clus
 oci_ks root-app > pr/clusters/nopath/apps.yaml
 printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: whole\n  namespace: flux-system\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n' \
   > pr/clusters/nopath/whole.yaml
+# Two clusters declare a Kustomization of the same name: only the path tells them apart
+mkdir -p pr/clusters/edge
+printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: twin\n  namespace: flux-system\nspec:\n  path: ./apps/edge\n  sourceRef:\n    kind: OCIRepository\n    name: app-artifact\n' \
+  > pr/clusters/edge/twin.yaml
+printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: twin\n  namespace: flux-system\nspec:\n  path: ./apps/whoami/\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n' \
+  > pr/clusters/nopath/twin.yaml
 commit base
 echo "image: whoami:2" > pr/apps/whoami/deployment.yaml
 echo "data: 2" > pr/apps/shared/configmap.yaml
@@ -439,7 +445,7 @@ jq -n '{changes: [
   ["ssh", "infra/ssh"], ["dotted", "apps/my.app"], ["lookalike", "apps/myXapp"], ["root", "."],
   ["oci-app", "apps/whoami"], ["oci-root", "."], ["oci-undeclared", "apps/whoami"],
   ["oci-nons", "apps/whoami"], ["generated", "."], ["fleet-app", "apps/whoami"],
-  ["file-app", "apps/whoami"], ["root-app", "apps/whoami"]
+  ["file-app", "apps/whoami"], ["root-app", "apps/whoami"], ["twin", "apps/whoami"]
   ] | map({kind: "ConfigMap", name: "x", parent: {kind: "Kustomization", namespace: "flux-system", name: .[0], path: .[1]}})}' > ks.json
 "$lib/kustomization-scope.sh" ks.json "$PWD/pr" "$PWD/base" > scope.json
 scope() { jq -e --arg k "flux-system/$1" --arg why "$2" '.[$k].why == $why' scope.json; }
@@ -467,6 +473,8 @@ check "with a cluster path, only that cluster's declarations count" \
 check "follows a file a kustomization.yaml lists" jq -e '.["flux-system/file-app"].why == "external"' scope-files.json
 "$lib/kustomization-scope.sh" ks.json "$PWD/pr" "$PWD/base" clusters/nopath > scope-nopath.json
 check "follows a Kustomization without spec.path to the repository root" jq -e '.["flux-system/root-app"].why == "external"' scope-nopath.json
+check "of two Kustomizations with the same name, the one with the same path counts" \
+  jq -e '.["flux-system/twin"].why == "direct"' scope-nopath.json
 "$lib/kustomization-scope.sh" ks.json "$PWD/pr" "$PWD/base" clusters/nope > scope-nope.json 2> nope.err
 check "reads the whole tree, with a warning, for a missing cluster path" \
   bash -c 'grep -q "::warning::.*clusters/nope" nope.err && diff -q scope.json scope-nope.json'
