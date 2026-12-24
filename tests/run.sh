@@ -109,6 +109,35 @@ check "does not scan an image only removed" jq -e 'map(.name) | index("ghcr.io/e
 check "explains the images left without baseline" \
   bash -c 'grep -q "ghcr.io/ex/app.: several versions" notes.md && grep -q "ghcr.io/ex/side.: several versions" notes.md && ! grep -q postgres notes.md'
 
+mkdir "$work/flux-joined" && cd "$work/flux-joined"
+# An operator CR splitting its images, whose versions change while it moves to another
+# producer: one changed entry (flate 0.8.1+), or a removed and an added one
+jq -n --arg d "sha256:$(printf 'a%.0s' {1..64})" '
+  def cr($v; $digest): {kind: "ClusterPolicy", spec: {
+    exporter: {repository: "nvcr.io/nvidia/k8s", image: "dcgm-exporter", version: $v},
+    toolkit: {repository: "nvcr.io/nvidia/k8s", image: "container-toolkit", version: $digest},
+    full: {repository: "nvcr.io/nvidia", image: "quay.io/ex/full:\($v)", version: "9"},
+    untagged: {repository: "nvcr.io/nvidia", image: "quay.io/ex/untagged", version: $v},
+    chart: {repository: "oci://ghcr.io/ex/charts", chart: "app", version: $v},
+    git: {repository: "github.com/ex/app", version: $v},
+    url: {repository: "https://charts.example.com", image: "app", version: $v},
+    source: {url: "oci://ghcr.io/ex/app", ref: {tag: $v}}}};
+  {parent: {kind: "Kustomization", name: "new"}, kind: "ClusterPolicy", name: "gpu"} as $o
+  | cr("4.8.0"; "v1.20.2") as $old | cr("4.9.0"; $d) as $new
+  | {changes: [$o + {status: "changed", old: $old, new: $new}]},
+    {changes: [$o + {status: "removed", old: $old, new: null}, $o + {status: "added", old: null, new: $new}]}' > both.json
+jq -s '.[0]' both.json > moved.json
+jq -s '.[1]' both.json > split.json
+"$lib/flux-images.sh" split.json
+mv targets.json split-targets.json
+"$lib/flux-images.sh" moved.json
+check "joins an image split over repository, image and version" bash -c \
+  '[[ $(label nvcr.io/nvidia/k8s/dcgm-exporter 4.9.0) == 4.8.0 && $(label nvcr.io/nvidia/k8s/container-toolkit @aaaaaaa) == v1.20.2 ]]'
+check "keeps the full reference, joins no chart, git or URL" \
+  jq -e 'map(.name) == ["nvcr.io/nvidia/k8s/container-toolkit", "nvcr.io/nvidia/k8s/dcgm-exporter", "quay.io/ex/full"]' targets.json
+check "pairs a split image across a removed and an added entry" \
+  bash -c 'grep -q dcgm-exporter:4.8.0 split-targets.json && diff targets.json split-targets.json'
+
 echo "# cve scan and render"
 mkdir "$work/cve" && cd "$work/cve"
 OUT_DIR=. "$lib/cve.sh" scan "$work/flux/targets.json"

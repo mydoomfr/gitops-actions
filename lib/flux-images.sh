@@ -13,9 +13,15 @@ jq -s 'map(if type == "array" then .[] else . end)
   | {changes: map(.changes // [] | .[]), suppressed: map(.suppressed // [] | .[])}' "$@" > diff-normalized.json
 
 jq --argjson max "$MAX_IMAGES" '
+  # An image a CR splits over repository, image and version, as `flate get images` joins them.
+  # Nothing for an image that is a reference already, or when the result is not one (a URL)
+  def joined: select([.repository, .image, .version] | all(type == "string" and . != ""))
+    | select(.image | test("[/:@]") | not)
+    | "\(.repository)/\(.image)\(if .version | startswith("sha256:") then "@" else ":" end)\(.version)"
+    | select(test("^[\\w.-]+(:[0-9]+)?(/[a-z0-9._-]+)+(:\\w[\\w.-]*)?(@sha256:[0-9a-f]{64})?$"));
   # Image fields only: container specs, plus the image/imageName of operator CRs
-  def refs: [.. | objects | to_entries[] | select(.key == "image" or .key == "imageName")
-    | .value | strings | select(test("^\\S+[:@][^\\s/]+$"))];
+  def refs: [.. | objects | .image, .imageName, joined
+    | strings | select(test("^\\S+[:@][^\\s/]+$"))];
   def repo: sub("@.*$"; "") | sub(":[^:/]*$"; "");
   def shown($repo): .[($repo | length):] | ltrimstr(":") | sub("sha256:(?<d>[0-9a-f]{7})[0-9a-f]*"; "\(.d)");
   # Pairs each removed and added ref of one repository, when it is the only one on each side

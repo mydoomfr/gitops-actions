@@ -250,5 +250,7 @@ keep only `Secret` in `helmrelease-skip-kinds` (this replaces the former job-lev
   even when the same pull request also changes a shared base it uses.
 - A Kustomization reading another `GitRepository` whose path also exists in this
   repository is listed as `shared`, `edited` or counted, not as `source`.
-- Images are read from `image` and `imageName` fields. A custom resource that splits
-  an image into `repository` and `tag` fields is not scanned.
+- Images are read from `image` and `imageName` fields, and from `repository`, `image` and
+  `version` set side by side (NVIDIA `ClusterPolicy`, whose driver images fail to scan: the
+  operator adds the node OS to their tag). A custom resource that splits an image into
+  `repository` and `tag` fields is not scanned.
