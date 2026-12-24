@@ -6,7 +6,8 @@
 # removed) rather than diffed, and Secret values are never shown. comment-full.md keeps
 # every section plus the raw CRD diffs; comment.md replaces the sections overflowing
 # MAX_CHARS with a link. When nothing changed and flate rendered all, writes a noop file
-# and a short comment.md saying so, with the Kustomizations only counted.
+# and a short comment.md saying so, with the Kustomizations only counted. When there is
+# nothing to list but a render cut short or a warning, writes a note-only file.
 # KS_SCOPE: output of kustomization-scope.sh. KS_MODE picks the Kustomizations listed:
 # auto (remote,source,shared,edited), all, none, or a comma-separated list of those
 # reasons and direct. The others are only counted. An object that changes producer is listed
@@ -125,7 +126,7 @@ shown=$(jq .shown "$work/diff.json") skipped=$(jq .skipped "$work/diff.json")
 added=$(jq -r --arg lint "$LINT" --argjson max "$MAX_ADDED" --arg run "$RUN_URL" '
   .added | if . == [] or $lint == "false" then empty else
     "> [!NOTE]",
-    "> **Warnings this pull request adds**, as flate words them:",
+    "> **Warnings seen only on the pull request side**, as flate words them:",
     ">",
     (.[:$max][] | "> - \(.)"),
     (if length > $max then "> - _\(length - $max) more in the [run logs](\($run))_" else empty end),
@@ -133,8 +134,13 @@ added=$(jq -r --arg lint "$LINT" --argjson max "$MAX_ADDED" --arg run "$RUN_URL"
   end' "$work/notes.json")
 
 # Nothing to review: say so, so that a quiet pull request does not look like a skipped run
+nothing=
 if [[ $(jq '.changes + .suppressed | length' "$work/diff.json") == 0 && -z $PARTIAL
-  && $(jq length "$work/lint.json") == 0 && $(jq '.incomplete | length' "$work/notes.json") == 0 ]]; then
+  && $(jq length "$work/lint.json") == 0 ]]; then
+  nothing=true
+  if [[ $quiet == false ]]; then echo note-only > note-only; fi
+fi
+if [[ -n $nothing && $(jq '.incomplete | length' "$work/notes.json") == 0 ]]; then
   # A warning is worth a comment even with comment-when-unchanged: false
   if [[ -z $added ]]; then echo noop > noop; fi
   if (( shown + skipped == 0 )); then

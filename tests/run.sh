@@ -533,10 +533,15 @@ check "reads outputs without a stderr file" bash -c '[[ $("$1" "$2" | jq -c .) =
 RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" hr.json pin.json
 check "never calls a cluster flate did not render unchanged" bash -c \
   '[[ ! -f noop ]] && ! grep -q "✅" comment.md && grep -q "^> \[!WARNING\]$" comment.md && grep -q "^> - The checkout does not have the ref" comment.md'
+check "tells a comment without a change from the others" test -f note-only
+rm -f note-only
 PARTIAL=true RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" late.json hr.json
 check "says a run was cut short rather than a producer failed" bash -c \
   'grep -q "^> - flate did not finish in 120 s (\`diff hr\`)" comment.md && ! grep -q "failed to render" comment.md'
+check "a run cut short is not a comment without a change" test ! -f note-only
 HEAD_SHA=abcdef0123456 RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" hr.json ks.json
+check "names the added warnings by the side that has them" bash -c '[[ -f note-only ]] && grep -q "^> \*\*Warnings seen only on the pull request side\*\*" comment.md'
+rm -f note-only
 check "comments the added warnings even when nothing renders differently" bash -c \
   '[[ ! -f noop ]] && grep -q "^### Rendered Flux diff (abcdef0)$" comment.md && grep -q "^> - \`StaleValues\`: .*: replcas\`$" comment.md &&
   grep -q "^✅ The rendered HelmReleases and Kustomizations are unchanged\." comment.md && diff -q comment.md comment-full.md'
@@ -550,11 +555,16 @@ cp "$work/lint/routine.json" routine.json
 "$lib/flux-diff-comment.sh" routine.json 2> /dev/null
 check "labels the update routine without a warning" grep -q "Routine update" comment.md
 cp ks.err routine.err
+rm -f note-only
 "$lib/flux-diff-comment.sh" routine.json 2> /dev/null
 check "an added warning is not routine, and goes above the diff" bash -c \
   '! grep -q "Routine update" comment.md && grep -A20 "^> \[!NOTE\]$" comment.md | grep -q "^#### HelmReleases$"'
+check "nor is it a comment without a change" test ! -f note-only
 LINT=false "$lib/flux-diff-comment.sh" routine.json 2> /dev/null
 check "nor is it routine with lint: false" bash -c '! grep -q "Routine update\|StaleValues" comment.md'
+cp pin.err routine.err
+"$lib/flux-diff-comment.sh" routine.json 2> /dev/null
+check "nor is a cluster flate did not render" bash -c '! grep -q "Routine update" comment.md'
 mkdir images && cd images
 RUN_URL=https://example.com/run "$lib/flux-images.sh" ../late.json ../pin.json
 check "flux-images notes a run cut short and a cluster not rendered" bash -c \
@@ -977,6 +987,32 @@ failed_entry orig added clusters/a clusters/a/flux-system
 check "keeps them when the other side fails" listed_entry 1
 failed_entry current added "" clusters/a/flux-system
 check "keeps them when flate does not tell the path that fails" listed_entry 1
+
+echo "# flux-diff steps"
+mkdir -p "$work/steps/bin" && cd "$work/steps"
+mkdir -p pr/clusters/a base/clusters/a
+# flate leaves a warning of the pull request side in the ks run, and gh cannot comment
+cat > bin/flate << 'EOF2'
+#!/usr/bin/env bash
+echo '{"changes": [], "suppressed": []}'
+if [[ $2 == ks ]]; then echo '    [StaleValues] current snapshot: HelmRelease a/b: values not used by the chart: c' >&2; fi
+EOF2
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > bin/gh
+chmod +x bin/flate bin/gh
+step() { # <index> <dir> [VAR=value]...
+  yq ".runs.steps[$1].run" "$root/flux-diff/action.yml" > step.sh
+  (cd "$2" && env PATH="$work/steps/bin:$PATH" RUNNER_TEMP="$work/steps" GITHUB_ACTION_PATH="$root/flux-diff" GITHUB_OUTPUT="$work/steps/output" \
+    GITHUB_STEP_SUMMARY="$work/steps/summary.md" CLUSTER_PATH=clusters/a SKIP_KINDS=Secret HR_SKIP_KINDS=Secret ALLOW_MISSING_KINDS='' \
+    GH_REPO=o/r PR=1 MARKER=m COMMENT_WHEN_UNCHANGED=true "${@:3}" bash --noprofile --norc -eo pipefail "$work/steps/step.sh") > log.txt 2>&1
+}
+step 0 . KUSTOMIZATIONS=auto
+check "a warning alone does not fail the check of a fork that cannot comment" step 1 flux-diff
+check "but says the comment is missing" grep -q "^::warning::could not post the Flux diff comment" log.txt
+touch flux-diff/noop
+step 0 . KUSTOMIZATIONS=none
+check "a second cluster of the job starts without the warnings of the first" bash -c '[[ ! -e flux-diff/ks.err && ! -e flux-diff/note-only && ! -e flux-diff/noop ]]'
+cp "$fixtures/flate-diff.json" flux-diff/hr.json
+check "a change that cannot be posted fails the step" test "$(step 1 flux-diff && echo passed || echo failed)" = failed
 
 echo "# SOPS placeholders"
 # Fixtures encrypted with a throwaway age key, discarded: no test can decrypt them

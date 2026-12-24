@@ -224,7 +224,9 @@ render is incomplete, and is posted even with `comment-when-unchanged: false`.
 | The `GitRepository` the cluster syncs from is pinned to a tag, a commit or a `semver` range that the checkout does not have | the ref: nothing that reads the source is rendered | passes |
 | `allow-missing-kinds: Secret` skips a source whose credentials CI lacks | each changed HelmRelease left out | passes |
 
-`flux-images` puts the same causes in its `notes`, and never fails on them.
+`flux-images` puts the same causes in its `notes`, and never fails on them. When the comment
+holds nothing but such a cause or a warning, with no change to list, failing to post it, as
+on a fork, does not fail the check.
 
 When the Kustomization applying the cluster path fails on one side only, the objects of the
 `flux bootstrap` folder are left out: flate would show them all as added or removed.
@@ -244,9 +246,11 @@ after its namespace, as `flux bootstrap` and Flux Operator name theirs, is taken
 the cluster syncs from: any other source pinned this way is fetched, and rendered when the
 pull request changes it.
 
-**Warnings the pull request adds.** flate renders some mistakes without an error. Those that
+**Warnings of the pull request side.** flate renders some mistakes without an error. Those that
 only the pull request side has are listed at the top of the comment, even when nothing
-renders differently; one the base already has is left to the run logs:
+renders differently; one the base already has is left to the run logs. An older
+warning can still be among them, when the pull request adds something that depends on what
+its HelmRelease renders: flate then reads that HelmRelease on this side only.
 
 | Warning | Meaning |
 |---|---|
