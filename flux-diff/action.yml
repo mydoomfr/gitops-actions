@@ -110,6 +110,8 @@ runs:
           "$GITHUB_ACTION_PATH/../lib/kustomization-prune.sh" "$dir/ks.json" "$pr" ${args[@]+"${args[@]}"} \
             > "$dir/kustomizations.json"
         fi
+        # Leave the checkouts as they were for the next steps
+        for tree in pr base; do "$GITHUB_ACTION_PATH/../lib/flux-entry.sh" "$tree"; done
 
     - name: Comment on the pull request
       shell: bash

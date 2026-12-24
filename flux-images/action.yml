@@ -46,6 +46,8 @@ runs:
         if [[ -n $ALLOW_MISSING_KINDS ]]; then args+=(--allow-missing-kinds "$ALLOW_MISSING_KINDS"); fi
         "$GITHUB_ACTION_PATH/../lib/flate.sh" "$RUNNER_TEMP/flux-images/all" diff all "${args[@]}" \
           --path "$pr" --path-orig "$base" || echo "partial=true" >> "$GITHUB_OUTPUT"
+        # Leave the checkouts as they were for the next steps
+        for tree in pr base; do "$GITHUB_ACTION_PATH/../lib/flux-entry.sh" "$tree"; done
 
     - name: List changed images
       shell: bash

@@ -23,9 +23,14 @@ Labels and annotations that change with every chart version (`helm.sh/chart`,
 
 `path` is the directory given to `flux bootstrap --path`, the one holding `flux-system/`.
 The render starts where Flux does: at the `Kustomization` of `flux-system/gotk-sync.yaml`,
-with the patches of the `kustomization.yaml` next to it, then everything it applies. The
-whole directory is read instead when it holds no such file, for example with a
-`FluxInstance`, or when that `Kustomization` applies another directory of the repository.
+with the patches of the `kustomization.yaml` next to it, then everything it applies.
+
+- **No `gotk-sync.yaml`**, such as with a `FluxInstance` that lives only in the cluster: the
+  render does as if a `Kustomization` named `flux-system/flux-system` applied the path.
+- **A `FluxInstance` in the path, or a `path` holding several clusters**: the whole directory
+  is read instead.
+
+The render may write a `.flux-entry` directory in `pr/` and `base/`, removed when it ends.
 
 ## What the git diff hides in Kustomizations
 
@@ -376,3 +381,8 @@ keep only `Secret` in `helmrelease-skip-kinds` (this replaces the former job-lev
   `version` set side by side (NVIDIA `ClusterPolicy`, whose driver images fail to scan: the
   operator adds the node OS to their tag). A custom resource that splits an image into
   `repository` and `tag` fields is not scanned.
+- When git does not hold what applies the `path`, such as with a `FluxInstance` that lives only
+  in the cluster, objects sitting directly in it, next to the Kustomizations, are not compared
+  if a file there is not a Kubernetes object, two have the same kind and name, or a
+  Kustomization applies a subdirectory. Add a `kustomization.yaml` listing the files to apply,
+  or commit the `FluxInstance`.

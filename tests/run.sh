@@ -402,7 +402,7 @@ bootstrap() { # <folder> <spec.path>: what flux bootstrap writes
 }
 entry() { "$lib/flux-entry.sh" pr "$1"; }
 n=0
-for path in ./clusters/a clusters/a/ /clusters/a ./clusters/a/apps ./clusters ./ . ""; do
+for path in ./clusters/a clusters/a/ /clusters/a ./clusters ./ . ""; do
   n=$((n + 1))
   bootstrap "$n/clusters/a/flux-system" "$path"
   check "enters the bootstrap folder whose sync path is '$path'" \
@@ -429,9 +429,106 @@ rm pr/clusters/plain/flux-system/kustomization.yaml
 check "enters a bootstrap folder without a kustomization.yaml" test "$(entry clusters/plain)" = pr/clusters/plain/flux-system
 bootstrap pr/flux-system ./
 check "enters the bootstrap folder of a cluster at the root" test "$(entry .)" = pr/flux-system
-# The render steps with a fake flate, on a pull request that adds the bootstrap
+for file in kustomization.yml Kustomization; do
+  bootstrap "$file/clusters/a/flux-system" ./clusters/a
+  mv "$file/clusters/a/flux-system/kustomization.yaml" "$file/clusters/a/flux-system/$file"
+  sed -i.bak 's|gotk-sync|./gotk-sync|' "$file/clusters/a/flux-system/$file"
+  check "enters a folder whose $file lists ./gotk-sync.yaml" \
+    test "$("$lib/flux-entry.sh" "$file" clusters/a)" = "$file/clusters/a/flux-system"
+  sed -i.bak 's|, ./gotk-sync.yaml||' "$file/clusters/a/flux-system/$file"
+  check "keeps the cluster path when its $file leaves the sync out" \
+    test "$("$lib/flux-entry.sh" "$file" clusters/a)" = "$file/clusters/a"
+done
+bootstrap nopath/clusters/a/flux-system x
+sed -i.bak 's/^spec:.*/spec: {interval: 1h}/' nopath/clusters/a/flux-system/gotk-sync.yaml
+check "takes a sync without a path for the root" test "$("$lib/flux-entry.sh" nopath clusters/a)" = nopath/clusters/a/flux-system
+bootstrap two/clusters/a/a-tenant ./clusters/a/tenant
+bootstrap two/clusters/a/flux-system ./clusters/a
+check "prefers the folder that applies the whole cluster path" \
+  test "$("$lib/flux-entry.sh" two clusters/a)" = two/clusters/a/flux-system
+
+# A folder of its own, outside the cluster path
+own() { # <description> <tree>
+  check "$1" test "$("$lib/flux-entry.sh" "$2" clusters/a)" = "$2/.flux-entry"
+}
+patches='patches: [{path: p.yaml}]'
+bootstrap own/clusters/a/flux-system ./clusters/a
+printf '%s\r\n' 'resources: [flux-system]' "$patches" > own/clusters/a/kustomization.yaml
+own "copies the sync out of a patched cluster path" own
+check "copies it as it is" cmp own/.flux-entry/gotk-sync.yaml own/clusters/a/flux-system/gotk-sync.yaml
+own "copies it again on the next call" own
+for field in 'images: [{name: a, newTag: b}]' 'replacements: [{path: r.yaml}]' 'labels: [{pairs: {a: b}, fields: [{path: spec/x}]}]'; do
+  printf '%s\n' 'resources: [flux-system]' "$field" > own/clusters/a/kustomization.yaml
+  own "takes ${field%%:*} for patches" own
+done
+printf '%s\n' 'resources: [flux-system]' 'labels: [{pairs: {a: b}}]' > own/clusters/a/kustomization.yaml
+check "enters the folder of a cluster path that only adds labels" \
+  test "$("$lib/flux-entry.sh" own clusters/a)" = own/clusters/a/flux-system
+check "removes the copy of an earlier call" test ! -e own/.flux-entry
+printf '%s\n' 'resources: [flux-system]' "$patches" | tee own/clusters/a/kustomization.yaml > /dev/null
+echo "$patches" >> own/clusters/a/flux-system/kustomization.yaml
+check "enters a patched folder, whose patches may be on the sync" \
+  test "$("$lib/flux-entry.sh" own clusters/a)" = own/clusters/a/flux-system
+bootstrap parent/clusters/a/flux-system ./clusters
+printf '%s\n' 'resources: [a]' "$patches" > parent/clusters/kustomization.yaml
+own "sees the patches of the parent directory the sync applies" parent
+bootstrap below/clusters/a/flux-system ./clusters/a/apps
+own "copies a sync that applies a directory below" below
+
+# No sync in git
+ks() { # <file> <name> <spec.path>
+  mkdir -p "${1%/*}"
+  printf '%s\n' 'apiVersion: kustomize.toolkit.fluxcd.io/v1' 'kind: Kustomization' "metadata: {name: $2, namespace: flux-system}" \
+    "spec: {path: $3, sourceRef: {kind: GitRepository, name: flux-system}}" > "$1"
+}
+keeps() { # <description>: the same tree, after an edit
+  check "$1" test "$("$lib/flux-entry.sh" nosync clusters/a)" = nosync/clusters/a
+}
+ks nosync/clusters/a/web.yaml web ./apps/web
+ks nosync/clusters/a/infra/db.yaml db ./apps/db
+mkdir nosync/clusters/a/chart
+printf 'resources: [web.yaml]\n' > nosync/clusters/a/chart/kustomization.yaml
+ks nosync/clusters/a/chart/web.yaml web ./apps/web
+mkdir nosync/clusters/a/chart/values && echo 'a: 1' > nosync/clusters/a/chart/values/values.yaml
+# What a bootstrap folder keeps when git only drops the sync
+mkdir nosync/clusters/a/flux-system
+printf '%s\n' 'apiVersion: kustomize.config.k8s.io/v1beta1' 'kind: Kustomization' 'resources: [alerts.yaml]' \
+  'commonAnnotations: {kustomize.toolkit.fluxcd.io/prune: disabled}' > nosync/clusters/a/flux-system/kustomization.yaml
+printf '%s\n' 'apiVersion: notification.toolkit.fluxcd.io/v1beta3' 'kind: Alert' 'metadata: {name: flux-system}' > nosync/clusters/a/flux-system/alerts.yaml
+own "makes a sync up when git holds none" nosync
+check "applies the cluster path with it" bash -c '
+  [[ $(yq "[.metadata.namespace, .metadata.name, .spec.path] | join(\" \")" nosync/.flux-entry/gotk-sync.yaml) == "flux-system flux-system ./clusters/a" ]]'
+echo 'a: 1' > nosync/clusters/a/values.yaml
+keeps "keeps a cluster path with a file Flux cannot apply"
+ks nosync/clusters/a/values.yaml web ./apps/other
+keeps "keeps a directory where names repeat, such as the parent of several clusters"
+ks nosync/clusters/a/values.yaml self clusters/a/
+keeps "keeps a cluster path one of its Kustomizations applies"
+ks nosync/clusters/a/values.yaml all ./clusters
+keeps "keeps a cluster path one of its Kustomizations applies a parent of"
+ks nosync/clusters/a/values.yaml infra ./clusters/a/infra
+keeps "keeps a cluster path one of its Kustomizations applies a part of"
+ks nosync/clusters/a/values.yaml flux-system ./apps/other
+keeps "keeps a cluster path with another flux-system"
+printf '%s\n' 'apiVersion: source.toolkit.fluxcd.io/v1' 'kind: GitRepository' 'metadata: {name: flux-system}' > nosync/clusters/a/values.yaml
+keeps "keeps a cluster path that declares its source"
+printf '%s\n' 'apiVersion: fluxcd.controlplane.io/v1' 'kind: FluxInstance' 'metadata: {name: flux}' > nosync/clusters/a/values.yaml
+keeps "keeps a cluster path with a FluxInstance"
+echo 'a: 1' > nosync/clusters/a/values.yaml
+printf '%s\n' 'resources: [web.yaml]' > nosync/clusters/a/kustomization.yaml
+own "makes a sync up for a kustomization.yaml, which picks the files Flux applies" nosync
+
+# In a repository whose .gitignore lists what to keep, flate only reads the files of the index
+git -C own init -q
+printf '%s\n' '/*' '!/clusters' > own/.gitignore
+bootstrap own/clusters/a/flux-system ./clusters/a
+own "copies the sync where git ignores it" own
+check "makes flate see it" test "$(git -C own ls-files .flux-entry)" = .flux-entry/gotk-sync.yaml
+"$lib/flux-entry.sh" own
+check "leaves the checkout as it was" bash -c '[[ ! -e own/.flux-entry && -z $(git -C own ls-files) ]]'
+# The render steps with a fake flate, on trees with a different entry
 bootstrap pr/clusters/e2e/flux-system ./clusters/e2e
-mkdir -p base/clusters/e2e "$work/flate"
+mkdir "$work/flate"
 cat > "$work/flate/flate" << 'EOS'
 #!/usr/bin/env bash
 line="$1 $2"
@@ -443,17 +540,22 @@ echo "$line" >> "$FLATE_LOG"
 echo '{"changes": [{"status": "removed", "parent": {"kind": "Kustomization", "name": "a", "path": "a"}}]}'
 EOS
 chmod +x "$work/flate/flate"
+# The cluster path of the base is patched: its entry is a copy
+bootstrap base/clusters/e2e/flux-system ./clusters/e2e
+printf '%s\n' 'resources: [flux-system]' "$patches" > base/clusters/e2e/kustomization.yaml
 for action in flux-diff flux-images; do
   PATH=$work/flate:$PATH FLATE_LOG=$PWD/$action.log "$root/tests/e2e/render.sh" "$action" "$PWD/out" > /dev/null
 done
 check "flux-diff hands flate the entry of each tree" diff flux-diff.log - << 'EOS'
-diff hr pr/clusters/e2e/flux-system base/clusters/e2e
-diff ks pr/clusters/e2e/flux-system base/clusters/e2e
+diff hr pr/clusters/e2e/flux-system base/.flux-entry
+diff ks pr/clusters/e2e/flux-system base/.flux-entry
 get ks pr/clusters/e2e/flux-system
 EOS
 check "flux-images hands flate the entry of each tree" diff flux-images.log - << 'EOS'
-diff all pr/clusters/e2e/flux-system base/clusters/e2e
+diff all pr/clusters/e2e/flux-system base/.flux-entry
 EOS
+
+check "the actions leave no entry in the checkouts" bash -c '[[ ! -e pr/.flux-entry && ! -e base/.flux-entry ]]'
 
 echo "# flate runs"
 mkdir "$work/flate-run" && cd "$work/flate-run"
@@ -795,18 +897,20 @@ own_source GitRepository "$fleet" ./clusters/own ./apps/whoami | yq 'select(.met
   > pr/clusters/own/other.yaml
 check "of two sources applying the cluster path, neither is taken for the working tree" own external OCIRepository "$oci"
 rm pr/clusters/own/other.yaml
-flux_instance() { # <why> <ref> <ref in base>
-  local tree ref=$2
+flux_instance() { # <why> <ref> <ref in base> [<kind> <url>]
+  local tree ref=$2 kind=${4:-GitRepository} url=${5:-https://github.com/example/fleet}
   for tree in pr base; do
-    printf 'apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata:\n  name: flux\n  namespace: flux-system\nspec:\n  sync: {kind: GitRepository, name: own, url: https://github.com/example/fleet, ref: %s, path: clusters/own}\n' "$ref" \
+    printf 'apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata:\n  name: flux\n  namespace: flux-system\nspec:\n  sync: {kind: %s, name: own, url: "%s", ref: "%s", path: clusters/own}\n' "$kind" "$url" "$ref" \
       > "$tree/clusters/own/instance.yaml"
-    own_source GitRepository "$fleet" ./clusters/own ./apps/whoami | sed '1,/^---/d' > "$tree/clusters/own/sync.yaml"
+    own_source "$kind" "$fleet" ./clusters/own ./apps/whoami | sed '1,/^---/d' > "$tree/clusters/own/sync.yaml"
     ref=$3
   done
   "$lib/kustomization-scope.sh" own.json "$PWD/pr" "$PWD/base" clusters/own | jq -e --arg why "$1" '.["flux-system/own-app"].why == $why'
 }
 check "the sync of a FluxInstance on a branch is the working tree" flux_instance direct refs/heads/main refs/heads/main
 check "the sync of a FluxInstance on a tag is external" flux_instance external refs/tags/v2 refs/tags/v1
+check "the sync of a FluxInstance on an artifact tag is the working tree" flux_instance direct latest latest OCIRepository oci://ghcr.io/example/fleet
+check "the sync of a FluxInstance on a digest is external" flux_instance external sha256:0b sha256:0a OCIRepository oci://ghcr.io/example/fleet
 check "a semver GitRepository is external" own external GitRepository "$fleet, ref: {semver: 1.x}"
 rm pr/clusters/own/instance.yaml base/clusters/own/instance.yaml
 # The bootstrap is not committed: flate takes GitRepository flux-system/flux-system for the working tree
