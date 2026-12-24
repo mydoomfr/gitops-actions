@@ -455,6 +455,47 @@ check "flux-images hands flate the entry of each tree" diff flux-images.log - <<
 diff all pr/clusters/e2e/flux-system base/clusters/e2e
 EOS
 
+echo "# flate runs"
+mkdir "$work/flate-run" && cd "$work/flate-run"
+cat > "$work/bin/flate" << 'EOF2'
+#!/usr/bin/env bash
+echo "$* base=${FLATE_BASE:-}" > args.txt
+echo '{"changes": ['
+echo "  [Some] warning" >&2
+sleep "${FLATE_SLEEP:-0}"
+echo ']}'
+exit "${FLATE_RC:-0}"
+EOF2
+chmod +x "$work/bin/flate"
+FLATE_BASE=base "$lib/flate.sh" hr diff hr --path a 2> log.txt
+check "keeps the output and the stderr of flate, shown in the log too" bash -c \
+  'jq -e ".changes == []" hr.json && grep -q "Some" hr.err && grep -q "Some" log.txt && [[ $(cat args.txt) == "diff hr --path a -o json base=" ]]'
+check "exits as flate does" bash -c '
+  FLATE_RC=1 "$1" hr diff hr 2> log.txt; [[ $? == 1 ]] && ! grep -q "::error::" log.txt && jq -e ".changes == []" hr.json' _ "$lib/flate.sh"
+check "cuts a run short, without a truncated output" bash -c '
+  FLATE_SLEEP=20 RENDER_TIMEOUT=1 "$1" ks diff ks 2> log.txt; [[ $? == 124 ]] &&
+  grep -q "^::error::flate did not finish in 1 s (diff ks)" log.txt && grep -q "Some" log.txt &&
+  [[ ! -s ks.json && $(cat ks.err) == "flate did not finish in 1 s: diff ks" ]]' _ "$lib/flate.sh"
+mkdir broken && printf '%s\n' '#!/usr/bin/env bash' "echo 'flate error: no such source' >&2; exit 1" > broken/flate && chmod +x broken/flate
+check "annotates the error of flate" bash -c \
+  'PATH=$PWD/broken:$PATH "$1" hr diff hr 2> log.txt; [[ $? == 1 ]] && grep -qx "::error::flate: no such source" log.txt' _ "$lib/flate.sh"
+check "does not take a killed run for a timeout" bash -c \
+  'FLATE_RC=137 "$1" hr diff hr 2> log.txt; [[ $? == 137 ]] && ! grep -q "did not finish" log.txt hr.err' _ "$lib/flate.sh"
+check "rejects a timeout that is not a number of seconds" bash -c \
+  '! RENDER_TIMEOUT=2m "$1" hr diff hr 2> log.txt && grep -q "^::error::timeout: .2m. is not" log.txt' _ "$lib/flate.sh"
+mkdir bare && for tool in bash cat sed sleep; do ln -s "$(command -v "$tool")" "bare/$tool"; done
+ln -s "$work/bin/flate" bare/flate
+check "runs without a limit, with a warning, when timeout is missing" bash -c \
+  'PATH=$PWD/bare "$BASH" "$1" hr diff hr 2> log.txt && grep -q "^::warning::no timeout command" log.txt && jq -e ".changes == []" hr.json' _ "$lib/flate.sh"
+check "bounds the prune listing, which then falls back to an empty list" bash -c \
+  '[[ $(FLATE_SLEEP=20 RENDER_TIMEOUT=1 "$1" "$2" pr 2> log.txt) == "[]" ]] && grep -q "did not finish in 1 s (get ks)" log.txt' _ \
+  "$lib/kustomization-prune.sh" "$work/lint/lint.json"
+check "every flate run of the actions has the limit" bash -c '
+  ! grep -nE "^[^#]*(^|[ (!])flate (diff|get|build|test) " "$1"/*/action.yml $(ls "$1"/lib/*.sh | grep -v "/flate.sh$") &&
+  [[ $(grep -c "RENDER_TIMEOUT: \${{ inputs.timeout }}" "$1/flux-diff/action.yml" "$1/flux-images/action.yml" | grep -c ":1$") == 2 ]]' _ "$root"
+
+rm "$work/bin/flate"
+
 echo "# Kustomization scope"
 mkdir "$work/scope" && cd "$work/scope"
 git init -q -b main pr

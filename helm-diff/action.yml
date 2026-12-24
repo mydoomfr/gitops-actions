@@ -34,6 +34,11 @@ inputs:
       render without, with a warning, instead of failing: a substituteFrom or valuesFrom
       object created in the cluster, a source whose credentials CI lacks. Empty to fail.
     default: ""
+  timeout:
+    description: >-
+      Seconds each flate run may take, up to three per pull request. A run cut short leaves the
+      diff incomplete, as the comment then says; the check fails when it is the HelmRelease one.
+    default: "120"
   comment-when-unchanged:
     description: >-
       Post a comment saying so when nothing renders differently, "false" to only refresh
@@ -74,11 +79,11 @@ runs:
         SKIP_KINDS: ${{ inputs.kustomization-skip-kinds }}
         HR_SKIP_KINDS: ${{ inputs.helmrelease-skip-kinds }}
         ALLOW_MISSING_KINDS: ${{ inputs.allow-missing-kinds }}
+        RENDER_TIMEOUT: ${{ inputs.timeout }}
       run: |
         dir=$RUNNER_TEMP/flux-diff
         mkdir -p "$dir"
         : > "$dir/ks.json"
-        unset FLATE_BASE # exported by the flate action, mutually exclusive with --path-orig
         pr=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" pr "$CLUSTER_PATH")
         base=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" base "$CLUSTER_PATH")
         args=()
@@ -89,12 +94,12 @@ runs:
         if [[ -z ${FLATE_SKIP_KINDS:-} || $HR_SKIP_KINDS != Secret,CustomResourceDefinition ]]; then
           hr_args+=(--skip-kinds "$HR_SKIP_KINDS")
         fi
-        flate diff hr ${hr_args[@]+"${hr_args[@]}"} --path "$pr" --path-orig "$base" -o json > "$dir/hr.json" ||
-          echo "partial=true" >> "$GITHUB_OUTPUT"
+        "$GITHUB_ACTION_PATH/../lib/flate.sh" "$dir/hr" diff hr ${hr_args[@]+"${hr_args[@]}"} \
+          --path "$pr" --path-orig "$base" || echo "partial=true" >> "$GITHUB_OUTPUT"
         # A separate run, not `diff all`: a Kustomization failure stays a warning, --skip-kinds spares HelmReleases
         if [[ $KUSTOMIZATIONS != none ]]; then
-          if ! flate diff ks "${args[@]}" --skip-kinds "$SKIP_KINDS" --path "$pr" --path-orig "$base" \
-            -o json > "$dir/ks.json"; then
+          if ! "$GITHUB_ACTION_PATH/../lib/flate.sh" "$dir/ks" diff ks "${args[@]}" --skip-kinds "$SKIP_KINDS" \
+            --path "$pr" --path-orig "$base"; then
             # Only a warning: a Kustomization flate cannot render must not fail the HelmRelease check
             echo "::warning::flate could not render every Kustomization, see the comment and the logs above"
             echo "ks-partial=true" >> "$GITHUB_OUTPUT"

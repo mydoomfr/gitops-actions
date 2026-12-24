@@ -19,9 +19,10 @@ fi
 # prints its Kustomizations, several print [{cluster, documents}]. A Kustomization flate
 # cannot render fails the command but leaves the others listed
 rc=0
-out=$(env -u FLATE_BASE flate get ks "$@" --path "$path" -o json) || rc=$?
+out=$(mktemp -d)/get-ks
+"$(dirname "${BASH_SOURCE[0]}")/flate.sh" "$out" get ks "$@" --path "$path" || rc=$?
 if jq -ce '[.[] | if has("documents") then .cluster as $c | .documents[] | . + {cluster: $c} else . + {cluster: ""} end
-  | {cluster, namespace: (.namespace // ""), name, prune: (.prune == true)}]' <<< "$out" 2> /dev/null; then
+  | {cluster, namespace: (.namespace // ""), name, prune: (.prune == true)}]' "$out.json" 2> /dev/null; then
   if (( rc != 0 )); then
     echo "::warning::flate could not list every Kustomization: the removals of those left out are flagged as possible deletions" >&2
   fi
