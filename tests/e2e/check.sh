@@ -92,6 +92,41 @@ check "empties a variable read from an encrypted key" \
     and (.new.spec.template.metadata.labels.env // "") == "")' flux-diff/ks.json
 check "warns about the variable read from an encrypted key" grep -rE '\[UnresolvedSubstitution\].*CLUSTER_ENV' log flux-diff
 
+echo "# Where Flux starts"
+# The same fleet with two other layouts of the cluster path, where flate 0.8.1 to 0.8.3 lose
+# Kustomizations, without an error, from the cluster path and from the bootstrap folder
+layout() { # <name>, after an edit of pr/ and base/: every Kustomization must be there
+  check "$1: runs its render step" "$here/render.sh" flux-diff "$PWD"
+  check "$1: renders without error" bash -c '! grep "partial=true" outputs'
+  check "$1: renders the same releases" diff -u <(changes "$work/flux-diff/hr.json") <(changes flux-diff/hr.json)
+  check "$1: renders the same Kustomizations" diff -u <(changes "$work/flux-diff/ks.json") <(changes flux-diff/ks.json)
+  check "$1: leaves the checkouts as they were" bash -c '[[ -z $(git -C pr status --porcelain .flux-entry; git -C base status --porcelain .flux-entry) ]]'
+}
+changes() { jq -r '.changes[] | "\(.parent.name) \(.kind) \(.name) \(.status)"' "$1" | sort -u; } # <diff.json>
+mkdir "$work/patched" && cd "$work/patched"
+"$here/setup.sh"
+for tree in pr base; do
+  yq -i 'del(.patches)' "$tree/clusters/e2e/flux-system/kustomization.yaml"
+  {
+    printf 'resources:\n  - flux-system\n'
+    (cd "$tree/clusters/e2e" && for file in *.yaml; do echo "  - $file"; done)
+    printf '%s\n' 'patches:' '  - target: {kind: Kustomization, name: whoami}' '    patch: |' \
+      '      - {op: add, path: /spec/timeout, value: 5m}'
+  } > "$work/root.yaml"
+  mv "$work/root.yaml" "$tree/clusters/e2e/kustomization.yaml"
+done
+layout "patched cluster path"
+mkdir "$work/nosync" && cd "$work/nosync"
+"$here/setup.sh"
+# Kustomizations at two levels, one waiting for another of the other level
+for tree in pr base; do
+  rm -r "$tree/clusters/e2e/flux-system"
+  mkdir "$tree/clusters/e2e/more"
+  mv "$tree/clusters/e2e/static.yaml" "$tree/clusters/e2e/more/"
+  yq -i '.spec.dependsOn = [{"name": "crds"}]' "$tree/clusters/e2e/more/static.yaml"
+done
+layout "no sync in git"
+
 echo "# What flate only says on stderr"
 # flate does not promise to keep the text flate-notes.sh reads: a reworded warning must fail
 # here, since the comment would only lose it
