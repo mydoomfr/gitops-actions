@@ -494,6 +494,73 @@ check "every flate run of the actions has the limit" bash -c '
   ! grep -nE "^[^#]*(^|[ (!])flate (diff|get|build|test) " "$1"/*/action.yml $(ls "$1"/lib/*.sh | grep -v "/flate.sh$") &&
   [[ $(grep -c "RENDER_TIMEOUT: \${{ inputs.timeout }}" "$1/flux-diff/action.yml" "$1/flux-images/action.yml" | grep -c ":1$") == 2 ]]' _ "$root"
 
+echo "# flate warnings"
+mkdir "$work/notes" && cd "$work/notes"
+echo '{"changes": [], "suppressed": []}' | tee hr.json ks.json pin.json creds.json error.json > late.json
+cp "$fixtures/flate-stderr.txt" ks.err
+"$lib/flate-notes.sh" hr.json ks.json > notes.json
+check "keeps only the warnings the pull request adds" diff <(jq -r '.added[]' notes.json) - << 'EOF2'
+`ConflictingProducers`: `ConfigMap default/web: conflicting producers; using Kustomization flux-system/web: Kustomization flux-system/dup, Kustomization flux-system/web`
+`MissingCRD`: `CustomResourceDefinition widgets.example.com: CRD CustomResourceDefinition widgets.example.com absent from offline inputs; accepted for ResourceSet default/rs`
+`OmittedValues`: `HelmRelease default/app: required valuesFrom Secret/default/gone omitted from offline render`
+`StaleValues`: `HelmRelease flux-system/loki: values not used by the chart: replcas`
+EOF2
+check "a second source pinned to a ref flate fetches is not an incomplete render" jq -e '.incomplete == []' notes.json
+cat > pin.err << 'EOF2'
+  ⚠ warnings (2)
+    [SourceRefUnavailable] orig snapshot: GitRepository flux-system/flux-system: declared source ref cannot be satisfied locally; using normal source fetch
+      semver:>=1.0.0, <2.0.0, ref unavailable in this tree's repository or checkout options require fetching
+    [SourceRefUnavailable] current snapshot: GitRepository clusters/a: flux-system/flux-system: declared source ref cannot be satisfied locally; using normal source fetch
+      semver:>=1.0.0, <2.0.0, ref unavailable in this tree's repository or checkout options require fetching
+EOF2
+printf '%s\n' '    [SourceCredentialsUnavailable] orig snapshot: HelmRelease default/c: secret default/creds not found' \
+  '    [SourceCredentialsUnavailable] current snapshot: HelmRelease default/c: secret default/creds not found' > creds.err
+echo 'flate did not finish in 120 s: diff hr' > late.err
+echo 'flate error: source root selector "a=." did not match a source' > error.err
+check "says why a render misses changes without an error" diff \
+  <("$lib/flate-notes.sh" pin.json creds.json error.json late.json | jq -r '.incomplete[]') - << 'EOF2'
+flate did not finish in 120 s (`diff hr`): the changes it would list are missing.
+flate failed with `source root selector "a=." did not match a source`: changes may be missing.
+The checkout does not have the ref `semver:>=1.0.0, <2.0.0` of the GitRepository `flux-system/flux-system`: what the cluster reads from it was not rendered.
+`HelmRelease default/c` was not rendered: its source cannot be fetched (`secret default/creds not found`).
+EOF2
+: > odd.json
+printf '    [StaleValues] current snapshot: `<b>@me` %0400d\n    [StaleValues]\n    [SourceRefUnavailable] reworded\n    []\n\xff\n' 0 > odd.err
+check "escapes and shortens a warning, and ignores the text it does not know" bash -c \
+  '"$1" odd.json | jq -e ".incomplete == [] and (.added | length) == 1 and (.added[0] | length < 330 and startswith(\"\`StaleValues\`: \`\u0027<b>@me\u0027 000\"))"' _ "$lib/flate-notes.sh"
+check "reads outputs without a stderr file" bash -c '[[ $("$1" "$2" | jq -c .) == "{\"incomplete\":[],\"added\":[]}" ]]' _ "$lib/flate-notes.sh" hr.json
+
+RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" hr.json pin.json
+check "never calls a cluster flate did not render unchanged" bash -c \
+  '[[ ! -f noop ]] && ! grep -q "✅" comment.md && grep -q "^> \[!WARNING\]$" comment.md && grep -q "^> - The checkout does not have the ref" comment.md'
+PARTIAL=true RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" late.json hr.json
+check "says a run was cut short rather than a producer failed" bash -c \
+  'grep -q "^> - flate did not finish in 120 s (\`diff hr\`)" comment.md && ! grep -q "failed to render" comment.md'
+HEAD_SHA=abcdef0123456 RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" hr.json ks.json
+check "comments the added warnings even when nothing renders differently" bash -c \
+  '[[ ! -f noop ]] && grep -q "^### Rendered Flux diff (abcdef0)$" comment.md && grep -q "^> - \`StaleValues\`: .*: replcas\`$" comment.md &&
+  grep -q "^✅ The rendered HelmReleases and Kustomizations are unchanged\." comment.md && diff -q comment.md comment-full.md'
+MAX_ADDED=1 RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" hr.json ks.json
+check "caps the added warnings and links the rest" bash -c \
+  '[[ $(grep -c "^> - \`" comment.md) == 1 ]] && grep -q "^> - _3 more in the \[run logs\](https://example.com/run)_$" comment.md'
+LINT=false "$lib/flux-diff-comment.sh" hr.json ks.json
+check "lint: false leaves the added warnings out" bash -c '[[ -f noop ]] && ! grep -q StaleValues comment.md'
+rm -f noop
+cp "$work/lint/routine.json" routine.json
+"$lib/flux-diff-comment.sh" routine.json 2> /dev/null
+check "labels the update routine without a warning" grep -q "Routine update" comment.md
+cp ks.err routine.err
+"$lib/flux-diff-comment.sh" routine.json 2> /dev/null
+check "an added warning is not routine, and goes above the diff" bash -c \
+  '! grep -q "Routine update" comment.md && grep -A20 "^> \[!NOTE\]$" comment.md | grep -q "^#### HelmReleases$"'
+LINT=false "$lib/flux-diff-comment.sh" routine.json 2> /dev/null
+check "nor is it routine with lint: false" bash -c '! grep -q "Routine update\|StaleValues" comment.md'
+mkdir images && cd images
+RUN_URL=https://example.com/run "$lib/flux-images.sh" ../late.json ../pin.json
+check "flux-images notes a run cut short and a cluster not rendered" bash -c \
+  'grep -q "^> \[!WARNING\]$" notes.md && [[ $(grep -c "^> - flate did not finish in 120 s\|^> - The checkout does not have the ref" notes.md) == 2 ]]'
+"$lib/flux-images.sh" ../ks.json
+check "flux-images notes no added warning" test ! -s notes.md
 rm "$work/bin/flate"
 
 echo "# Kustomization scope"

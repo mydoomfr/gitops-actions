@@ -199,10 +199,57 @@ labelled **Routine update** at the top of the comment, a hint that it reads quic
   `ref.semver` of a GitRepository, the chart version or chart `ref` of a HelmRelease.
 
 Anything else keeps the label off: another field, an added or removed object, a list that
-grows or shrinks, a warning, a render that failed, or `kustomizations: none`. A warning
+grows or shrinks, a warning, an incomplete render, or `kustomizations: none`. A warning
 counts even with `lint: false`: a Job image bump, for one, fails the reconciliation. The kinds
 left out of the diff (`helmrelease-skip-kinds`, `kustomization-skip-kinds`) are not
 compared, and the label names them.
+
+## Incomplete renders and warnings
+
+The comment never says "unchanged" when it cannot tell: it opens with a warning when the
+render is incomplete, and is posted even with `comment-when-unchanged: false`.
+
+| Cause | The comment lists | The check |
+|---|---|---|
+| A HelmRelease fails to render | the producer and the reason | fails |
+| A Kustomization fails to render | the producer and the reason | passes |
+| flate rejects a setting, such as a `source-roots` name that matches no source | the message of flate | fails |
+| flate does not finish within `timeout` seconds | the run cut short: its changes are missing | fails for the HelmReleases, passes for the Kustomizations |
+| The `GitRepository` the cluster syncs from is pinned to a tag, a commit or a `semver` range that the checkout does not have | the ref: nothing that reads the source is rendered | passes |
+| `allow-missing-kinds: Secret` skips a source whose credentials CI lacks | each changed HelmRelease left out | passes |
+
+`flux-images` puts the same causes in its `notes`, and never fails on them.
+
+**Timeout.** flate can loop forever on some trees, such as one where a `GitRepository` on
+this same repository is applied by a Kustomization next to the one reading it. Each run is
+cut after `timeout` seconds, 120 by default, and there are up to three: HelmReleases,
+Kustomizations, and the `prune` settings. A run that only needs more time, as a first one
+that downloads every chart may, takes a higher `timeout`. On a runner without the `timeout`
+command, such as an older macOS one, flate runs without a limit and a warning says so.
+
+**A cluster pinned to a tag.** Merging changes nothing in such a cluster until the ref moves,
+which is why the check passes, and why a checkout that has the tag shows no change. List the
+source in `source-roots` to review the pull request anyway, see
+[Sources read from the pull request](#sources-read-from-the-pull-request). Only a source named
+after its namespace, as `flux bootstrap` and Flux Operator name theirs, is taken for the one
+the cluster syncs from: any other source pinned this way is fetched, and rendered when the
+pull request changes it.
+
+**Warnings the pull request adds.** flate renders some mistakes without an error. Those that
+only the pull request side has are listed at the top of the comment, even when nothing
+renders differently; one the base already has is left to the run logs:
+
+| Warning | Meaning |
+|---|---|
+| `StaleValues` | Values set on a HelmRelease that its chart does not read, such as a typo or a key a chart bump dropped |
+| `OmittedValues` | A `valuesFrom` entry left out of the values, see [Objects that only exist in the cluster](sops.md#objects-that-only-exist-in-the-cluster) |
+| `UnresolvedSubstitution` | A `substituteFrom` object that cannot be read: its variables stay as they are, or empty |
+| `ConflictingProducers` | Several Kustomizations or HelmReleases apply the same object with different content |
+| `MissingCRD` | A ResourceSet depends on a CustomResourceDefinition that nothing in the repository applies |
+| `ExternalSource` | A Kustomization reading another repository, not rendered |
+
+They are read from flate's log, so a flate release that rewords one hides it. `lint: false`
+turns them off, not the incomplete renders above.
 
 ## Flux sources
 

@@ -3,7 +3,8 @@
 # Reads `flate diff -o json` outputs and writes targets.json for cve.sh: every image the
 # PR adds, paired with the image of the same repository it replaces when that one is
 # unambiguous. Writes notes.md for the report (incomplete render, images without a
-# baseline, images over MAX_IMAGES), empty when there is none.
+# baseline, images over MAX_IMAGES), empty when there is none. The .err file flate.sh leaves
+# next to each output tells the renders cut short, see flate-notes.sh.
 set -euo pipefail
 
 : "${MAX_IMAGES:=20}" "${PARTIAL:=}" "${RUN_URL:=}"
@@ -48,11 +49,14 @@ jq --argjson max "$MAX_IMAGES" '
 
 jq '.targets' images.json > targets.json
 
-jq -r --arg partial "$PARTIAL" --arg run "$RUN_URL" --slurpfile images images.json '
+"$(dirname "${BASH_SOURCE[0]}")/flate-notes.sh" "$@" > flate-notes.json
+jq -r --arg partial "$PARTIAL" --arg run "$RUN_URL" --slurpfile images images.json --slurpfile notes flate-notes.json '
   def id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
-  (if $partial != "" or .suppressed != [] then
+  $notes[0].incomplete as $incomplete
+  | (if $partial != "" or .suppressed != [] or $incomplete != [] then
     "> [!WARNING]",
     "> Some resources failed to render, so their images may be missing: see the [run logs](\($run)).",
+    (if $incomplete != [] then ">", ($incomplete[] | "> - \(.)") else empty end),
     (.suppressed[] | ">", "> - `\(.parent | id)`: \(.reason | gsub("\n"; " "))")
   else empty end),
   ($images[0].ambiguous[] | "", "`\(.)`: several versions changed at once, scanned without the image each replaces."),

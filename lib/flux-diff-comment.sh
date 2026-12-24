@@ -14,10 +14,12 @@
 # kustomization-prune.sh. REMOVAL_KINDS: kinds warned about when deleted, comma-separated.
 # A pull request that only bumps images and versions, all rendered, is labelled routine;
 # HR_SKIP_KINDS and SKIP_KINDS name the kinds left out of that comparison.
+# The .err file flate.sh leaves next to each <diff.json> tells the renders cut short and the
+# warnings the pull request adds, see flate-notes.sh.
 set -euo pipefail
 
 : "${HEAD_SHA:=}" "${RUN_URL:=}" "${PARTIAL:=}" "${MAX_CHARS:=60000}" "${MAX_FIELDS:=5}"
-: "${KS_SCOPE:=}" "${KS_MODE:=auto}" "${LINT:=true}" "${MAX_LINT:=20}" "${KS_PRUNE:=}"
+: "${KS_SCOPE:=}" "${KS_MODE:=auto}" "${LINT:=true}" "${MAX_LINT:=20}" "${KS_PRUNE:=}" "${MAX_ADDED:=10}"
 : "${REMOVAL_KINDS=StatefulSet,PersistentVolumeClaim,Namespace,CustomResourceDefinition,NetworkPolicy}"
 : "${HR_SKIP_KINDS=Secret,CustomResourceDefinition}" "${SKIP_KINDS=Secret}"
 lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -51,6 +53,10 @@ jq -s 'map(if type == "array" then .[] else . end)
   | {changes: map((.cluster // "") as $c | .changes // [] | .[] | . + {cluster: $c}),
      suppressed: map(.suppressed // [] | .[])}' "$@" > "$work/raw.json"
 
+# An incomplete render, or a warning the pull request adds, is neither unchanged nor routine
+"$lib/flate-notes.sh" "$@" > "$work/notes.json"
+quiet=$(jq '.incomplete + .added == []' "$work/notes.json")
+
 # Before the Kustomizations are filtered: a risk hides in a change the pull request diff shows too
 jq --slurpfile ks <(if [[ -n $KS_PRUNE ]]; then cat "$KS_PRUNE"; else echo '[]'; fi) --arg kinds "$REMOVAL_KINDS" \
   '.kustomizations = $ks[0] | .removal_kinds = [$kinds | splits("[,\\s]+") | select(. != "")]' \
@@ -58,7 +64,7 @@ jq --slurpfile ks <(if [[ -n $KS_PRUNE ]]; then cat "$KS_PRUNE"; else echo '[]';
 # Routine only when every producer rendered, Kustomizations included
 # with the kinds of producer it covers, to name only their skipped kinds
 routine='{"routine": false}'
-if [[ -z $PARTIAL && $KS_MODE != none ]]; then
+if [[ -z $PARTIAL && $quiet == true && $KS_MODE != none ]]; then
   # The lint must never cost the diff comment: on an error, no label
   routine=$(jq -c -L "$lib" 'include "flux-lint"; {routine: (.suppressed == [] and routine),
     producers: [.changes[].parent.kind] | unique}' "$work/lint-input.json") || routine='{"routine": false}'
@@ -109,10 +115,22 @@ left() {
 }
 shown=$(jq .shown "$work/diff.json") skipped=$(jq .skipped "$work/diff.json")
 
+# Warnings of flate the pull request adds, such as a value the chart does not read
+added=$(jq -r --arg lint "$LINT" --argjson max "$MAX_ADDED" --arg run "$RUN_URL" '
+  .added | if . == [] or $lint == "false" then empty else
+    "> [!NOTE]",
+    "> **Warnings this pull request adds**, as flate words them:",
+    ">",
+    (.[:$max][] | "> - \(.)"),
+    (if length > $max then "> - _\(length - $max) more in the [run logs](\($run))_" else empty end),
+    ""
+  end' "$work/notes.json")
+
 # Nothing to review: say so, so that a quiet pull request does not look like a skipped run
 if [[ $(jq '.changes + .suppressed | length' "$work/diff.json") == 0 && -z $PARTIAL
-  && $(jq length "$work/lint.json") == 0 ]]; then
-  echo noop > noop
+  && $(jq length "$work/lint.json") == 0 && $(jq '.incomplete | length' "$work/notes.json") == 0 ]]; then
+  # A warning is worth a comment even with comment-when-unchanged: false
+  if [[ -z $added ]]; then echo noop > noop; fi
   if (( shown + skipped == 0 )); then
     status="✅ The rendered HelmReleases and Kustomizations are unchanged."
   elif (( skipped == 0 )); then
@@ -121,8 +139,11 @@ if [[ $(jq '.changes + .suppressed | length' "$work/diff.json") == 0 && -z $PART
     # Kustomizations the input leaves out did change: only the listed ones did not
     status="✅ No rendered change to list."
   fi
-  printf '### Rendered Flux diff (%s)\n\n%s%s\n\n' "${HEAD_SHA::7}" "$status" \
-    "${RUN_URL:+ See the [run]($RUN_URL).}" | tee comment-full.md > comment.md
+  {
+    printf '### Rendered Flux diff (%s)\n\n' "${HEAD_SHA::7}"
+    if [[ -n $added ]]; then printf '%s\n\n' "$added"; fi
+    printf '%s%s\n\n' "$status" "${RUN_URL:+ See the [run]($RUN_URL).}"
+  } | tee comment-full.md > comment.md
   left "$shown" "changed exactly as the pull request diff shows"
   left "$skipped" "changed, left out by the \`kustomizations\` input"
   exit 0
@@ -263,6 +284,7 @@ done
 if [[ -n ${FLATE_SKIP_KINDS:-} && $HR_SKIP_KINDS == Secret,CustomResourceDefinition ]]; then HR_SKIP_KINDS=$FLATE_SKIP_KINDS; fi
 jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
   --slurpfile lint "$work/lint.json" --argjson maxlint "$MAX_LINT" --argjson routine "$routine" \
+  --slurpfile notes "$work/notes.json" --arg added "$added" \
   --arg hrskip "$HR_SKIP_KINDS" --arg ksskip "$SKIP_KINDS" '
   def esc: gsub("\\|"; "\\|") | gsub("\n"; " ");
   def side: {orig: "base", current: "PR", both: "both"}[.] // .;
@@ -277,7 +299,7 @@ jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
     "rbac-widened": "a ClusterRoleBinding grants its role in every namespace"
   }[.] // "";
   def kinds: [splits("[,\\s]+") | select(. != "") | "`\(.)`"] | join(", ");
-  $lint[0] as $lint
+  $lint[0] as $lint | $notes[0].incomplete as $incomplete
   | "### Rendered Flux diff (\($sha))", "",
   (if $lint != [] then
     "> [!CAUTION]",
@@ -298,16 +320,21 @@ jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
         | if . != [] then " Not compared: \(join(", "))." else "" end),
     ""
   else empty end),
-  (if $partial != "" or .suppressed != [] then
+  (if $partial != "" or .suppressed != [] or $incomplete != [] then
     "> [!WARNING]",
-    "> Some HelmReleases or Kustomizations failed to render and their objects are left out of the diff, see the [run logs](\($run)).",
+    # A run cut short is partial too: its own sentence says more
+    (if .suppressed != [] or $incomplete == [] then
+      "> Some HelmReleases or Kustomizations failed to render and their objects are left out of the diff, see the [run logs](\($run))."
+    else "> The render is incomplete, see the [run logs](\($run))." end),
+    (if $incomplete != [] then ">", ($incomplete[] | "> - \(.)") else empty end),
     "",
     (if .suppressed != [] then
       "| Producer | Side | Objects | Reason |", "|---|---|---|---|",
       (.suppressed[] | "| `\(.parent | id)` | \(.side | side) | \(.count) | \(.reason | esc) |"),
       ""
     else empty end)
-  else empty end)' "$work/diff.json" > "$work/header.md"
+  else empty end),
+  (if $added != "" then $added, "" else empty end)' "$work/diff.json" > "$work/header.md"
 
 # Summary table of a kind of producer, written before that kind's first section
 table() { # <kind>

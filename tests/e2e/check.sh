@@ -92,6 +92,20 @@ check "empties a variable read from an encrypted key" \
     and (.new.spec.template.metadata.labels.env // "") == "")' flux-diff/ks.json
 check "warns about the variable read from an encrypted key" grep -rE '\[UnresolvedSubstitution\].*CLUSTER_ENV' log flux-diff
 
+echo "# What flate only says on stderr"
+# flate does not promise to keep the text flate-notes.sh reads: a reworded warning must fail
+# here, since the comment would only lose it
+mkdir "$work/notes" && cd "$work/notes"
+"$here/setup.sh"
+yq -i 'select(.kind == "HelmRelease").spec.values.notRead = 1' pr/apps/umbrella/release.yaml
+check "renders a value the chart does not read" "$here/render.sh" flux-diff "$work/notes"
+check "tells the value the pull request adds" bash -c '"$1" flux-diff/hr.json flux-diff/ks.json |
+  jq -e ".incomplete == [] and any(.added[]; test(\"umbrella: .*: notRead\"))"' _ "$lib/flate-notes.sh"
+yq -i '(select(.kind == "GitRepository").spec.ref) = {"tag": "v0.0.0"}' pr/clusters/e2e/flux-system/gotk-sync.yaml
+check "renders a cluster pinned to a tag the checkout does not have" "$here/render.sh" flux-diff "$work/notes"
+check "tells the tag" bash -c '"$1" flux-diff/hr.json flux-diff/ks.json |
+  jq -e ".incomplete | length == 1 and (.[0] | test(\"tag:v0.0.0\"))"' _ "$lib/flate-notes.sh"
+
 echo
 if (( failures > 0 )); then echo "$failures failure(s)"; exit 1; fi
 echo "all passed"
