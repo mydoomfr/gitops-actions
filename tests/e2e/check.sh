@@ -100,13 +100,16 @@ layout() { # <name>, after an edit of pr/ and base/: every Kustomization must be
   check "$1: renders without error" bash -c '! grep "partial=true" outputs'
   check "$1: renders the same releases" diff -u <(changes "$work/flux-diff/hr.json") <(changes flux-diff/hr.json)
   check "$1: renders the same Kustomizations" diff -u <(changes "$work/flux-diff/ks.json") <(changes flux-diff/ks.json)
-  check "$1: leaves the checkouts as they were" bash -c '[[ -z $(git -C pr status --porcelain .flux-entry; git -C base status --porcelain .flux-entry) ]]'
+  check "$1: leaves the checkouts as they were" bash -c '[[ ! -e pr/.flux-entry && ! -e base/.flux-entry ]] && ! grep "flux-entry" pr/.sourceignore base/.sourceignore'
 }
 changes() { jq -r '.changes[] | "\(.parent.name) \(.kind) \(.name) \(.status)"' "$1" | sort -u; } # <diff.json>
 mkdir "$work/patched" && cd "$work/patched"
 "$here/setup.sh"
 for tree in pr base; do
   yq -i 'del(.patches)' "$tree/clusters/e2e/flux-system/kustomization.yaml"
+  # A mirror, for flate another repository, that leaves a file out: it would render nothing
+  yq -i '(select(.kind == "GitRepository").spec.url) = "https://git.example.com/mirror/fleet"' "$tree/clusters/e2e/flux-system/gotk-sync.yaml"
+  echo /README.md > "$tree/.sourceignore" && echo docs > "$tree/README.md"
   {
     printf 'resources:\n  - flux-system\n'
     (cd "$tree/clusters/e2e" && for file in *.yaml; do echo "  - $file"; done)

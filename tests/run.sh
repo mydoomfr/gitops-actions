@@ -562,6 +562,7 @@ mkdir "$work/flate-run" && cd "$work/flate-run"
 cat > "$work/bin/flate" << 'EOF2'
 #!/usr/bin/env bash
 echo "$* base=${FLATE_BASE:-}" > args.txt
+echo "${FLATE_SOURCE_ROOT:-}" > roots.txt
 echo '{"changes": ['
 echo "  [Some] warning" >&2
 sleep "${FLATE_SLEEP:-0}"
@@ -582,7 +583,19 @@ mkdir sync
 printf '%s\n' 'kind: GitRepository' 'metadata: {name: fleet, namespace: apps}' '---' 'kind: Kustomization' \
   'metadata: {name: sync, namespace: apps}' 'spec: {sourceRef: {kind: GitRepository, name: fleet}}' > sync/gotk-sync.yaml
 "$lib/flate.sh" ks diff ks --path sync --path-orig sync 2> log.txt
-check "leaves the name of the cluster sync to flate-notes.sh, once" bash -c '[[ $(tail -1 ks.err) == "cluster sync: apps/sync from apps/fleet" && $(grep -c "^cluster sync" ks.err) == 1 ]]'
+check "leaves the name of the cluster source to flate-notes.sh, once" bash -c '[[ $(tail -1 ks.err) == "cluster source: GitRepository apps/fleet" && $(grep -c "^cluster source" ks.err) == 1 ]]'
+# A mirror, for flate another repository than this one
+git init -q mirror && git -C mirror remote add origin https://github.com/o/r
+from_url() { # <url> <FLATE_SOURCE_ROOT> <expected>
+  printf '%s\n' 'kind: GitRepository' 'metadata: {name: fleet, namespace: apps}' "spec: {url: '$1'}" '---' 'kind: Kustomization' \
+    'metadata: {name: sync, namespace: apps}' 'spec: {sourceRef: {kind: GitRepository, name: fleet}}' > mirror/gotk-sync.yaml
+  FLATE_SOURCE_ROOT=$2 "$lib/flate.sh" ks diff ks --path mirror --path-orig mirror 2> log.txt && [[ $(cat roots.txt) == "$3" ]]
+}
+check "tells flate that the source of the cluster is the checkout when its URL is another one" \
+  from_url ssh://git@ssh.github.com:443/o/r '' apps/fleet=.
+check "next to the source-roots input" from_url https://git.example.com/o/r other=dir other=dir:apps/fleet=.
+check "unless the input has it" from_url https://git.example.com/o/r other=dir:fleet=x other=dir:fleet=x
+check "or its URL is that of the checkout" from_url ssh://git@github.com/O/r.git '' ''
 mkdir broken && printf '%s\n' '#!/usr/bin/env bash' "echo 'flate error: no such source' >&2; exit 1" > broken/flate && chmod +x broken/flate
 check "annotates the error of flate" bash -c \
   'PATH=$PWD/broken:$PATH "$1" hr diff hr 2> log.txt; [[ $? == 1 ]] && grep -qx "::error::flate: no such source" log.txt' _ "$lib/flate.sh"
@@ -629,7 +642,7 @@ printf '%s\n' "    [ExternalSource] orig snapshot: Kustomization flux-system/flu
   "    [ExternalSource] current snapshot: Kustomization flux-system/flux-system: $external/flux-system/manifests is outside the local tree; not rendered" \
   "    [ExternalSource] orig snapshot: Kustomization podinfo/podinfo: $external/podinfo/podinfo is outside the local tree; not rendered" \
   "    [ExternalSource] current snapshot: Kustomization podinfo/podinfo: $external/podinfo/podinfo is outside the local tree; not rendered" \
-  'cluster sync: flux-system/flux-system from flux-system/manifests' > oci.err
+  'cluster source: OCIRepository flux-system/manifests' > oci.err
 printf '    [EmptyScan] %s snapshot: no Flux Kustomization or HelmRelease objects found under the input path\n' orig current > empty.err
 for i in $(seq 100 111); do echo "    [SourceCredentialsUnavailable] current snapshot: HelmRelease default/r$i: secret default/creds not found"; done > many.err
 echo 'flate did not finish in 120 s: diff hr' > late.err
@@ -655,9 +668,15 @@ echo '{}' > named.json
 check "leaves out a pinned source that is not the one of the cluster" bash -c '"$1" named.json | jq -e ".incomplete == []"' _ "$lib/flate-notes.sh"
 printf '%s\n' '    [ExternalSource] current snapshot: Kustomization flux-system/sync: external source GitRepository.source.toolkit.fluxcd.io/flux-system/fleet is outside the local tree; not rendered' \
   '    [SourceRefUnavailable] current snapshot: GitRepository podinfo/podinfo: declared source ref cannot be satisfied locally; using normal source fetch' \
-  'cluster sync: flux-system/sync from flux-system/fleet' >> named.err
+  'cluster source: GitRepository flux-system/fleet' >> named.err
 check "tells the ref of a cluster source with another name, once" bash -c '"$1" named.json |
   jq -e ".incomplete | length == 1 and (.[0] | contains(\"of the GitRepository \`flux-system/fleet\`\"))"' _ "$lib/flate-notes.sh"
+printf '%s\n' "    [ExternalSource] current snapshot: Kustomization kustomize/flux-system: ${external/OCI/Git}/flux-system/flux-system is outside the local tree; not rendered" \
+  "    [ExternalSource] current snapshot: Kustomization flux-system/app: $external/flux-system/flux-system is outside the local tree; not rendered" \
+  'cluster source: GitRepository flux-system/flux-system' > folder.err
+echo '{}' > folder.json
+check "says that the source of the cluster was not read when flate names the folder of its sync" bash -c '"$1" folder.json |
+  jq -e ".incomplete | length == 1 and (.[0] | startswith(\"The GitRepository \`flux-system/flux-system\` the cluster is applied from is not read\"))"' _ "$lib/flate-notes.sh"
 check "caps the producers not rendered" bash -c '"$1" many.json |
   jq -e ".incomplete | length == 11 and (.[9] | contains(\"r109\")) and (.[10] | startswith(\"2 more \"))"' _ "$lib/flate-notes.sh"
 : > odd.json

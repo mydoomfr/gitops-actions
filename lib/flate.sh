@@ -3,7 +3,7 @@
 # Runs flate with a time limit: some trees make it loop forever. Writes <output>.json and
 # <output>.err, its stderr, also printed for the job log. flate-notes.sh reads the latter: some
 # renders are incomplete, or worth a warning, without any trace in the JSON.
-# The latter also gets the names of the Kustomization applying the cluster path and its source.
+# The latter also gets the name of the source the cluster is applied from.
 # Exits as flate does; a run cut short leaves an empty JSON and says so in both logs.
 # RENDER_TIMEOUT: seconds, not FLATE_TIMEOUT as flate reads every FLATE_* variable.
 set -euo pipefail
@@ -16,6 +16,36 @@ if [[ ! $RENDER_TIMEOUT =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 unset FLATE_BASE # exported by the flate action, mutually exclusive with --path-orig
+
+# The sources the cluster is applied from, in the gotk-sync.yaml of <folder>, one per line:
+# <kind> <namespace>/<name>, then "elsewhere" for a git URL that is not the one of `origin`
+sync_sources() { # <folder>
+  [[ -f $1/gotk-sync.yaml ]] || return 0
+  yq -o json -I0 --no-doc '.' "$1/gotk-sync.yaml" 2> /dev/null |
+    jq -rs -L "${BASH_SOURCE[0]%/*}" --arg origin "$(git -C "$1" remote get-url origin 2> /dev/null || true)" '
+      include "git-url";
+      . as $all | .[] | select(.kind == "Kustomization") | (.metadata.namespace // "flux-system") as $ns | .spec.sourceRef
+      | (.kind // "GitRepository") as $kind | (.name // "") as $name
+      | any($all[]; $kind == "GitRepository" and .kind == $kind and .metadata.name == $name
+          and (.spec.url // "" | repository) != ($origin | repository)) as $elsewhere
+      | "\($kind) \(.namespace // $ns)/\($name)" + if $elsewhere then " elsewhere" else "" end' 2> /dev/null || true
+}
+
+# flate takes that source for the checkout, unless its URL is another one, such as a mirror, and
+# it leaves a file out (.sourceignore, spec.ignore, sparseCheckout): nothing is rendered then.
+# Declared here as the source-roots input does. flate ignores it for a source on a tag or a commit
+sources=() option=
+for arg; do
+  if [[ $option == --path || $option == --path-orig ]]; then
+    while read -r kind id elsewhere; do
+      if [[ $option == --path ]]; then sources+=("$kind $id"); fi
+      if [[ -n $elsewhere && :${FLATE_SOURCE_ROOT:-} != *:"$id"=* && :${FLATE_SOURCE_ROOT:-} != *:"${id#*/}"=* ]]; then
+        export FLATE_SOURCE_ROOT=${FLATE_SOURCE_ROOT:+$FLATE_SOURCE_ROOT:}$id=.
+      fi
+    done < <(sync_sources "$arg")
+  fi
+  option=$arg
+done
 
 limit=(timeout -k 10 "$RENDER_TIMEOUT")
 if ! command -v timeout > /dev/null; then
@@ -35,14 +65,6 @@ else
   # Not a render failure but, for one, a source root no source matches
   sed -n 's/^flate error: /::error::flate: /p' "$out.err" >&2
 fi
-# The Kustomization that applies the cluster path, and its source: when flate cannot read that
-# one, nothing is rendered, and only its name tells it from any other
-while (( $# > 1 )); do
-  if [[ $1 == --path && -f $2/gotk-sync.yaml ]]; then
-    yq -r --no-doc 'select(.kind == "Kustomization") | (.metadata.namespace // "flux-system") as $ns
-      | "cluster sync: " + $ns + "/" + .metadata.name + " from " + (.spec.sourceRef.namespace // $ns) + "/" + (.spec.sourceRef.name // "")' \
-      "$2/gotk-sync.yaml" >> "$out.err" 2> /dev/null || true
-  fi
-  shift
-done
+# When flate cannot read this source, nothing is rendered, and only its name tells it from any other
+for source in ${sources[@]+"${sources[@]}"}; do echo "cluster source: $source" >> "$out.err"; done
 exit "$rc"

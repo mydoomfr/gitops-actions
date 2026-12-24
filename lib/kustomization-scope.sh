@@ -22,6 +22,7 @@
 set -euo pipefail
 
 ks=$1 pr=$2 base=$3 cluster=${4:-}
+lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 changed=$(git -C "$pr" diff --name-only HEAD^1 HEAD 2> /dev/null || true)
 
 # Prints the remote entries of the kustomization in <dir>, following local directories
@@ -154,11 +155,9 @@ origin=$(git -C "$pr" remote get-url origin 2> /dev/null || true)
 # set it. Another cluster of the repository may declare one with the same name: the one with
 # the same path wins.
 source_of() { # <namespace> <name> <path> <cluster>
-  jq -rs --arg ns "$1" --arg name "$2" --arg path "$3" --arg cluster "$4" --arg origin "$origin" '
+  jq -rs -L "$lib" --arg ns "$1" --arg name "$2" --arg path "$3" --arg cluster "$4" --arg origin "$origin" '
+    include "git-url";
     def norm: ltrimstr("./") | rtrimstr("/") | if . == "." then "" else . end;
-    # Host and path of a git URL, whatever its scheme, user, port and .git suffix
-    def repository: ascii_downcase | sub("^[a-z+]+://"; "") | sub("^[^/@]*@"; "") | sub(":[0-9]+/"; "/")
-      | sub(":"; "/") | rtrimstr("/") | rtrimstr(".git");
     def same($id): .kind == $id.kind and .name == $id.name
       and (.namespace == $id.namespace or .namespace == "" or $id.namespace == "");
     # Directory FLATE_SOURCE_ROOT gives a source, null for none

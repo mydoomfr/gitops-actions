@@ -24,15 +24,15 @@ jq -Rn '
       | capture("^    \\[(?<category>[A-Za-z]+)\\] ((?<side>orig|current) snapshot: )?(?<text>.*?)( \\(×[0-9]+\\))?$")
       | .details = ($lines[$i + 1] // "" | if test("^      \\S") then ltrimstr("      ") | split(", ") else [] end)]
     as $warnings
-  # What applies the cluster path, and the source it reads
-  | [$lines[] | capture("^cluster sync: (?<id>\\S+) from (?<source>\\S+)$")] as $syncs
+  # What the cluster is applied from
+  | [$lines[] | capture("^cluster source: (?<kind>\\S+) (?<id>\\S+)$")] as $sources
   # Without the tag, commit or semver range a GitRepository is pinned to, flate renders nothing
   # of the cluster and still succeeds. It prints the same for another source of this repository
   # pinned this way, which it then fetches. Without a sync in git, such as with a FluxInstance,
   # the source named after its namespace, as Flux Operator does, is taken for the one that counts
   | [$warnings[] | select(.category == "SourceRefUnavailable")
       | . + (.text | capture("^GitRepository (.+: )?(?<id>[^/ ]+/[^/ ]+): "))
-      | select(if $syncs == [] then .id | test("^([^/]+)/\\1$") else .id | IN($syncs[].source) end)] as $missing
+      | select(if $sources == [] then .id | test("^([^/]+)/\\1$") else .id | IN($sources[].id) end)] as $missing
   | {
       incomplete: (
         [$lines[] | capture("^flate did not finish in (?<limit>[0-9]+) s: (?<command>.+)$")
@@ -46,11 +46,11 @@ jq -Rn '
               then "The GitRepository \(.id | code) cannot be read from the checkout (\($ref | code)), as when it sets `recurseSubmodules`: what the cluster reads from it was not rendered."
               else "The checkout does not have the ref\(if $ref != "" then " \($ref | code)" else "" end) of the GitRepository \(.id | code): what the cluster reads from it was not rendered. Unless it sets `recurseSubmodules`, list it in the `source-roots` input of `flux-setup` to review the pull request."
               end))
-        # An OCIRepository on a digest or a semver range has no such warning: flate names the
-        # Kustomization reading it
+        # An OCIRepository on a digest or a semver range has no such warning: flate names what
+        # reads it, the Kustomization or the folder that declares it
         + ([$warnings[] | select(.category == "ExternalSource").text
-            | capture("^Kustomization (.+: )?(?<by>[^/ ]+/[^/ ]+): external source (?<kind>[A-Za-z]+)[^/]*/(?<id>\\S+) ")
-            | select((.by | IN($syncs[].id)) and (.id | IN($missing[].id) | not))
+            | capture("^Kustomization .+: external source (?<kind>[A-Za-z]+)[^/]*/(?<id>\\S+) ")
+            | select(IN($sources[]) and (.id | IN($missing[].id) | not))
             | "The \(.kind) \(.id | code) the cluster is applied from is not read from the pull request, as when it is pinned to a digest or a `semver` range: nothing was rendered."] | unique)
         # Not for the base alone: the pull request may create the cluster
         + ([$warnings[] | select(.category == "EmptyScan" and .side != "orig")
