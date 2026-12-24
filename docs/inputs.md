@@ -8,6 +8,7 @@ Every input of every action, with its default. Back to the [README](../README.md
 |---|---|---|
 | `sops-values-pattern` | `*.y*ml` | `find -name` pattern of the SOPS-encrypted YAML files to give placeholders: Helm values, and the Secrets and ConfigMaps a `valuesFrom` or a `substituteFrom` reads, see [SOPS](sops.md); empty to leave them all encrypted |
 | `api-versions` | Prometheus Operator, Gateway API, cert-manager, VolumeSnapshot | CRD APIs the render treats as installed in the cluster, see [Charts using CRDs](flux-diff.md#charts-using-crds) |
+| `source-roots` | empty | Whitespace-separated `[<namespace>/]<source>=<directory>`: Flux sources to read from the pull request, such as a cluster pinned to a tag (`flux-system/flux-system=.`) or a directory pushed as an OCI artifact, see [Sources read from the pull request](flux-diff.md#sources-read-from-the-pull-request) |
 
 ## flux-diff (and its former name, `helm-diff`)
 

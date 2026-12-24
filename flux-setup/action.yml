@@ -19,6 +19,12 @@ inputs:
     default: >-
       monitoring.coreos.com/v1 monitoring.coreos.com/v1alpha1 gateway.networking.k8s.io/v1
       cert-manager.io/v1 snapshot.storage.k8s.io/v1
+  source-roots:
+    description: >-
+      Whitespace-separated Flux sources whose content is the pull request's own files, as
+      [<namespace>/]<source>=<directory of the repository>: a bootstrap GitRepository pinned
+      to a tag (flux-system/flux-system=.), a directory CI pushes as an OCI artifact
+    default: ""
 
 runs:
   using: composite
@@ -52,3 +58,12 @@ runs:
       env:
         API_VERSIONS: ${{ inputs.api-versions }}
       run: echo "FLATE_API_VERSIONS=$(echo $API_VERSIONS)" >> "$GITHUB_ENV"
+
+    - name: Declare the sources read from the pull request
+      if: ${{ inputs.source-roots }}
+      shell: bash
+      env:
+        SOURCE_ROOTS: ${{ inputs.source-roots }}
+      run: |
+        roots=$("$GITHUB_ACTION_PATH/../lib/source-roots.sh" "$SOURCE_ROOTS")
+        echo "FLATE_SOURCE_ROOT=$roots" >> "$GITHUB_ENV"

@@ -603,6 +603,22 @@ flux_instance() { # <why> <ref> <ref in base>
 check "the sync of a FluxInstance on a branch is the working tree" flux_instance direct refs/heads/main refs/heads/main
 check "the sync of a FluxInstance on a tag is external" flux_instance external refs/tags/v2 refs/tags/v1
 
+echo "# Source roots"
+mkdir -p "$work/roots/pr/apps" "$work/roots/base/apps" && cd "$work/roots"
+printf 'kind: OCIRepository\nmetadata:\n  name: fleet\n' > pr/apps/source.yaml
+roots() { "$lib/source-roots.sh" "$1" 2> err.txt; }
+check "prints nothing by default" bash -c '[[ -z $("$1" "") ]]' _ "$lib/source-roots.sh"
+check "joins the source roots with colons" bash -c '[[ $("$1" "$2" 2> err.txt) == flux-system/fleet=.:fleet=apps ]] && [[ ! -s err.txt ]]' _ \
+  "$lib/source-roots.sh" $'flux-system/fleet=.\n  fleet=apps\n'
+refused() { ! roots "$1" && grep -q "^::error::source-roots: .*$2" err.txt; }
+check "refuses a directory without a source" refused apps 'got "apps"'
+check "refuses a colon-separated list" refused fleet=.:other=apps 'got "fleet=.:other=apps"'
+check "refuses an absolute directory" refused fleet=/apps 'relative to the repository root'
+check "refuses a directory outside the repository" refused fleet=../base 'relative to the repository root'
+mkdir pr/new
+check "refuses a directory one side does not have" refused fleet=new 'not found in base/'
+check "warns about a source no file names" bash -c '[[ $("$1" flet=. 2> err.txt) == flet=. ]] && grep -q "^::warning::.*\"flet\"" err.txt' _ "$lib/source-roots.sh"
+
 echo "# flux-diff with the Kustomization scope"
 mkdir "$work/ks-scope" && cd "$work/ks-scope"
 : > hr.json

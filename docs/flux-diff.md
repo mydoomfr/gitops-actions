@@ -204,7 +204,9 @@ the diff shows what the pull request changes in them:
   `OCIRepository` without `ref` or with a plain tag, a `Bucket`;
 - a second `GitRepository` pointing at this repository with only a `branch`, when its URL
   names the same repository as the `origin` remote that `actions/checkout` sets
-  (`https://` or `ssh://git@`, with or without `.git`).
+  (`https://` or `ssh://git@`, with or without `.git`);
+- the sources listed in the `source-roots` input of `flux-setup`, see
+  [below](#sources-read-from-the-pull-request).
 
 Any other source is outside the pull request: one pinned to a tag, a commit, a semver range
 or a digest, one with `recurseSubmodules`, another repository or artifact. Its
@@ -216,6 +218,35 @@ and the comment says so, when it needs credentials the job does not have.
   to a subchart shows in the HelmRelease diff.
 - `GitRepository` `spec.include` is applied, and `valuesFrom` entries with a `targetPath`
   are merged with `spec.values` in helm-controller's order.
+
+### Sources read from the pull request
+
+A cluster applied from a tag or a semver range shows no change at all, since merging
+changes nothing in it until the next release. And nothing tells that an `OCIRepository`
+holds a directory of this repository, which your CI pushes. List both in `source-roots`, as
+`[<namespace>/]<source>=<directory>`, to review them as if they followed the pull request:
+
+```yaml
+- uses: mydoomfr/gitops-actions/flux-setup@<sha> # v1.4.0
+  with:
+    source-roots: >-
+      flux-system/flux-system=.
+      apps/manifests=deploy/manifests
+```
+
+The directory is what the source holds at its root, relative to the root of the repository.
+Each side of the diff reads its own copy, so both need it: `flux-setup` fails when a pull
+request adds or removes it.
+
+- A name that matches no source of the cluster, or several (a `GitRepository` and an
+  `OCIRepository` of the same name, or two namespaces when you leave it out), is an error:
+  the check fails, and the logs say `source root selector "…" did not match a source` or
+  `is ambiguous`. In a job per cluster, only give each one its own sources.
+- A pinned `GitRepository` must point at this repository, as above, without
+  `recurseSubmodules`, and be mapped to `.`. **Otherwise the mapping is ignored without a
+  word**, and the diff stays empty.
+- An `OCIRepository` pinned to a digest or a semver range is not read from the pull
+  request, even listed.
 
 ## Charts using CRDs
 
