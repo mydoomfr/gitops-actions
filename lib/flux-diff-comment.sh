@@ -191,9 +191,10 @@ jq --argjson maxfields "$MAX_FIELDS" '
   .changes | . + [.[] | .producerChange.to as $to | moved_from
       | {parent: ., status: "moved", to: ($to | if (.kind // "") != "" then producer else "" end),
          why: {why: "", source: ""}}]
-  | group_by([.parent.kind, .parent.namespace, .parent.name]) | map({
-      kind: .[0].parent.kind,
-      id: (.[0].parent | id),
+  # The entry path of the cluster is a producer without kind nor name
+  | group_by([.parent.kind // "", .parent.namespace, .parent.name]) | map({
+      kind: (.[0].parent.kind // "" | if . != "" then . else "Entry path" end),
+      id: (.[0].parent | if (.kind // "") != "" then id elif (.path // "") != "" then .path else "." end),
       path: (.[0].parent.path // ""),
       why: .[0].why,
       moved_in: map(select(.status == "changed") | moved_from) | length,

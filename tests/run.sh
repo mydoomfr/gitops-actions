@@ -380,6 +380,15 @@ check "shows a conversion to a ResourceSet in the row of its Kustomization" bash
   'grep -qxF "| \`flux-system/apps\` | — | — | 1 | 2 (2 moved in) | 2 moved out |" comment.md &&
   grep -qxF -- "- 2 objects moved to \`ResourceSet flux-system/tenants\`" comment.md &&
   grep -qF "| \`Kustomization flux-system/apps\` | \`removed\` | moves to \`ResourceSet flux-system/tenants\`, " comment.md && ! grep -q "^#### ResourceSets" comment.md'
+# The entry path of the cluster has neither kind nor name
+jq -n -L "$root/tests/lint" 'include "case"; {changes: [
+    {kind: "ConfigMap", name: "a", parent: "", old: {data: {a: "1"}}, new: {data: {a: "2"}}},
+    {kind: "Deployment", parent: "HelmRelease/chart", new: {spec: {}}}
+  ] | map(case_change | del(.cluster)), suppressed: []}' > entry-path.json
+"$lib/flux-diff-comment.sh" entry-path.json 2> /dev/null
+check "names the entry path of the cluster" bash -c \
+  'grep -qx "#### Entry paths" comment.md && grep -qxF "| \`clusters/a\` | — | \`clusters/a\` |  | 1 |  |" comment.md &&
+  grep -qF "<code>clusters/a</code>: 1 changed</summary>" comment.md'
 rm "$work/bin/flate"
 unset FLATE_LOG
 
