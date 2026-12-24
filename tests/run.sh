@@ -905,13 +905,44 @@ check "merges multi-cluster Kustomization outputs" bash -c 'grep -q "^| \`flux-s
 jq '.suppressed = [{parent: {kind: "Kustomization", namespace: "flux-system", name: "broken"}, side: "current", count: 2, reason: "remote resource unreachable"}]' \
   "$fixtures/flate-diff-ks.json" > suppressed.json
 PARTIAL=true RUN_URL=https://example.com/run "$lib/flux-diff-comment.sh" hr.json suppressed.json
-check "warns about a Kustomization that failed to render" bash -c 'grep -q "^> Some HelmReleases or Kustomizations failed to render" comment.md && grep -q "^| \`flux-system/broken\` | PR | 2 | remote resource unreachable |$" comment.md'
+check "warns about a Kustomization that failed to render" bash -c 'grep -q "^> Some HelmReleases or Kustomizations failed to render" comment.md && grep -q "^| \`flux-system/broken\` | PR | 2 | \`remote resource unreachable\` |$" comment.md'
 jq 'with_entries(.value.why = "direct")' scope.json > direct.json
 KS_SCOPE=direct.json "$lib/flux-diff-comment.sh" hr.json "$fixtures/flate-diff-ks.json"
 check "writes noop when the pull request diff shows everything" test -f noop
 check "says what the pull request diff already shows" bash -c 'grep -q "^✅ No rendered change beyond what the pull request diff shows\.$" comment.md && grep -q "^_5 more Kustomizations changed exactly as the pull request diff shows\._$" comment.md'
 KS_SCOPE=scope.json KS_MODE=none "$lib/flux-diff-comment.sh" hr.json "$fixtures/flate-diff-ks.json"
 check "never calls changes the input leaves out unchanged" bash -c 'grep -q "^✅ No rendered change to list\.$" comment.md && grep -q "left out by the \`kustomizations\` input" comment.md'
+
+# The Kustomization applying clusters/a fails on one side: flate credits the bootstrap
+# folder to the entry path on that side
+failed_entry() { # <side> <status> <path of the failed Kustomization> <path of the entry>
+  jq -n --arg side "$1" --arg status "$2" --arg path "$3" --arg entry "$4" '
+    {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "crb"},
+      roleRef: {kind: "ClusterRole", name: "cluster-admin"}, subjects: [{kind: "User", name: "eve"}]} as $crb
+    | {apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "d"}, spec: {template: {spec: {containers: [{name: "c", image: "ghcr.io/ex/c:1"}]}}}} as $deployment
+    | {changes: ([$crb, $deployment] | map({kind, name: .metadata.name, status: $status, parent: {kind: "", name: "", path: $entry}}
+        + (if $status == "added" then {old: null, new: .} else {old: ., new: null} end))),
+      suppressed: [{parent: {kind: "Kustomization", namespace: "flux-system", name: "flux-system", path: $path}, side: $side, count: 9,
+        reason: "kustomize build: `x`\r\na|b"}]}' > failed.json
+  "$lib/flux-diff-comment.sh" failed.json 2> /dev/null
+  "$lib/flux-images.sh" failed.json
+}
+listed_entry() { grep -q "ClusterRoleBinding" comment.md && jq -e 'length == '"$1" targets.json; }
+hidden_entry() { ! grep -q "ClusterRoleBinding\|rbac-widened" comment.md && jq -e '. == []' targets.json; }
+failed_entry current added clusters/a clusters/a/flux-system
+check "leaves out the bootstrap objects a failed cluster path seems to add" hidden_entry
+check "keeps the reason of a failure in a code span" bash -c \
+  'grep -qF "| \`kustomize build: '"'x'"' a\\|b\` |" comment.md && grep -qF -- "\`flux-system/flux-system\`: \`kustomize build: '"'x'"' a|b\`" notes.md'
+failed_entry orig removed ./clusters/a clusters/a/flux-system
+check "or to remove" bash -c '! grep -q ClusterRoleBinding comment.md'
+failed_entry current added clusters/a clusters/a
+check "keeps the objects of the cluster path itself" listed_entry 1
+failed_entry current added apps/b clusters/a/flux-system
+check "keeps them when another Kustomization fails" listed_entry 1
+failed_entry orig added clusters/a clusters/a/flux-system
+check "keeps them when the other side fails" listed_entry 1
+failed_entry current added "" clusters/a/flux-system
+check "keeps them when flate does not tell the path that fails" listed_entry 1
 
 echo "# SOPS placeholders"
 # Fixtures encrypted with a throwaway age key, discarded: no test can decrypt them

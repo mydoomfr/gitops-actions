@@ -47,11 +47,7 @@ case $KS_MODE in
     ;;
 esac
 
-# A file is empty when flate short-circuits identical trees, an array for multi-cluster repos
-# Each change keeps its cluster, "" for a single-cluster output
-jq -s 'map(if type == "array" then .[] else . end)
-  | {changes: map((.cluster // "") as $c | .changes // [] | .[] | . + {cluster: $c}),
-     suppressed: map(.suppressed // [] | .[])}' "$@" > "$work/raw.json"
+jq -s -L "$lib" 'include "flate-diff"; flate_diff' "$@" > "$work/raw.json"
 
 # An incomplete render, or a warning the pull request adds, is neither unchanged nor routine
 "$lib/flate-notes.sh" "$@" > "$work/notes.json"
@@ -282,10 +278,11 @@ done
 
 # Before this input, the docs set FLATE_SKIP_KINDS on the job, which flux-diff still honors
 if [[ -n ${FLATE_SKIP_KINDS:-} && $HR_SKIP_KINDS == Secret,CustomResourceDefinition ]]; then HR_SKIP_KINDS=$FLATE_SKIP_KINDS; fi
-jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
+jq -r -L "$lib" --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
   --slurpfile lint "$work/lint.json" --argjson maxlint "$MAX_LINT" --argjson routine "$routine" \
   --slurpfile notes "$work/notes.json" --arg added "$added" \
   --arg hrskip "$HR_SKIP_KINDS" --arg ksskip "$SKIP_KINDS" '
+  include "flate-diff";
   def esc: gsub("\\|"; "\\|") | gsub("\n"; " ");
   def side: {orig: "base", current: "PR", both: "both"}[.] // .;
   def id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
@@ -330,7 +327,7 @@ jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
     "",
     (if .suppressed != [] then
       "| Producer | Side | Objects | Reason |", "|---|---|---|---|",
-      (.suppressed[] | "| `\(.parent | id)` | \(.side | side) | \(.count) | \(.reason | esc) |"),
+      (.suppressed[] | "| `\(.parent | id)` | \(.side | side) | \(.count) | \(.reason // "" | code_span | esc) |"),
       ""
     else empty end)
   else empty end),

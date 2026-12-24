@@ -221,6 +221,9 @@ render is incomplete, and is posted even with `comment-when-unchanged: false`.
 
 `flux-images` puts the same causes in its `notes`, and never fails on them.
 
+When the Kustomization applying the cluster path fails on one side only, the objects of the
+`flux bootstrap` folder are left out: flate would show them all as added or removed.
+
 **Timeout.** flate can loop forever on some trees, such as one where a `GitRepository` on
 this same repository is applied by a Kustomization next to the one reading it. Each run is
 cut after `timeout` seconds, 120 by default, and there are up to three: HelmReleases,

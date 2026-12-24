@@ -9,9 +9,8 @@ set -euo pipefail
 
 : "${MAX_IMAGES:=20}" "${PARTIAL:=}" "${RUN_URL:=}"
 
-# A file is empty when flate short-circuits identical trees, an array for multi-cluster repos
-jq -s 'map(if type == "array" then .[] else . end)
-  | {changes: map(.changes // [] | .[]), suppressed: map(.suppressed // [] | .[])}' "$@" > diff-normalized.json
+lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+jq -s -L "$lib" 'include "flate-diff"; flate_diff' "$@" > diff-normalized.json
 
 jq --argjson max "$MAX_IMAGES" '
   # An image a CR splits over repository, image and version, as `flate get images` joins them.
@@ -49,15 +48,16 @@ jq --argjson max "$MAX_IMAGES" '
 
 jq '.targets' images.json > targets.json
 
-"$(dirname "${BASH_SOURCE[0]}")/flate-notes.sh" "$@" > flate-notes.json
-jq -r --arg partial "$PARTIAL" --arg run "$RUN_URL" --slurpfile images images.json --slurpfile notes flate-notes.json '
+"$lib/flate-notes.sh" "$@" > flate-notes.json
+jq -r -L "$lib" --arg partial "$PARTIAL" --arg run "$RUN_URL" --slurpfile images images.json --slurpfile notes flate-notes.json '
+  include "flate-diff";
   def id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
   $notes[0].incomplete as $incomplete
   | (if $partial != "" or .suppressed != [] or $incomplete != [] then
     "> [!WARNING]",
     "> Some resources failed to render, so their images may be missing: see the [run logs](\($run)).",
     (if $incomplete != [] then ">", ($incomplete[] | "> - \(.)") else empty end),
-    (.suppressed[] | ">", "> - `\(.parent | id)`: \(.reason | gsub("\n"; " "))")
+    (.suppressed[] | ">", "> - `\(.parent | id)`: \(.reason // "" | code_span)")
   else empty end),
   ($images[0].ambiguous[] | "", "`\(.)`: several versions changed at once, scanned without the image each replaces."),
   (if $images[0].skipped > 0 then "", "\($images[0].skipped) more image(s) not scanned." else empty end)' \
