@@ -217,17 +217,21 @@ compared, and the label names them.
 
 ## Incomplete renders and warnings
 
-The comment never says "unchanged" when it cannot tell: it opens with a warning when the
-render is incomplete, and is posted even with `comment-when-unchanged: false`.
+The comment does not say "unchanged" when flate reports that it could not render something:
+it opens with a warning, and is posted even with `comment-when-unchanged: false`. Some
+cases flate says nothing about are in [Limits](#limits).
 
 | Cause | The comment lists | The check |
 |---|---|---|
-| A HelmRelease fails to render | the producer and the reason | fails |
-| A Kustomization fails to render | the producer and the reason | passes |
+| A HelmRelease fails to render | the producer and the reason, except for one the pull request adds, named in the run logs only | fails |
+| A Kustomization fails to render | the same | passes |
 | flate rejects a setting, such as a `source-roots` name that matches no source | the message of flate | fails |
 | flate does not finish within `timeout` seconds | the run cut short: its changes are missing | fails for the HelmReleases, passes for the Kustomizations |
 | The `GitRepository` the cluster syncs from is pinned to a tag, a commit or a `semver` range that the checkout does not have | the ref: nothing that reads the source is rendered | passes |
-| `allow-missing-kinds: Secret` skips a source whose credentials CI lacks | each changed HelmRelease left out | passes |
+| The `GitRepository` the cluster syncs from sets `recurseSubmodules` | the source: nothing that reads it is rendered, and `source-roots` does not help | passes |
+| The `OCIRepository` that `gotk-sync.yaml` syncs from is pinned to a digest or a `semver` range | the source: nothing is rendered, and `source-roots` does not help | passes |
+| The `path` holds no Flux object, such as after a move | that nothing was rendered | passes |
+| `allow-missing-kinds: Secret` skips a source whose credentials CI lacks | the changed HelmReleases and Kustomizations left out, 10 at most | passes |
 
 `flux-images` puts the same causes in its `notes`, and never fails on them. When the comment
 holds nothing but such a cause or a warning, with no change to list, failing to post it, as
@@ -246,14 +250,14 @@ command, such as an older macOS one, flate runs without a limit and a warning sa
 **A cluster pinned to a tag.** Merging changes nothing in such a cluster until the ref moves,
 which is why the check passes, and why a checkout that has the tag shows no change. List the
 source in `source-roots` to review the pull request anyway, see
-[Sources read from the pull request](#sources-read-from-the-pull-request). Only a source named
-after its namespace, as `flux bootstrap` and Flux Operator name theirs, is taken for the one
-the cluster syncs from: any other source pinned this way is fetched, and rendered when the
-pull request changes it.
+[Sources read from the pull request](#sources-read-from-the-pull-request). Any other
+source pinned this way is fetched, and rendered when the pull request changes it. Without a
+`gotk-sync.yaml`, the one the cluster syncs from is told by its name, the same as its
+namespace, as Flux Operator writes it.
 
-**Warnings of the pull request side.** flate renders some mistakes without an error. Those that
-only the pull request side has are listed at the top of the comment, even when nothing
-renders differently; one the base already has is left to the run logs. An older
+**Warnings seen only on the pull request side.** flate renders some mistakes without an
+error. Those it prints for the pull request and not for the base are listed at the top of the
+comment, even when nothing renders differently; the others are left to the run logs. An older
 warning can still be among them, when the pull request adds something that depends on what
 its HelmRelease renders: flate then reads that HelmRelease on this side only.
 
@@ -322,8 +326,9 @@ request adds or removes it.
   the check fails, and the logs say `source root selector "…" did not match a source` or
   `is ambiguous`. In a job per cluster, only give each one its own sources.
 - A pinned `GitRepository` must point at this repository, as above, without
-  `recurseSubmodules`, and be mapped to `.`. **Otherwise the mapping is ignored without a
-  word**, and the diff stays empty.
+  `recurseSubmodules`, and be mapped to `.`. **Otherwise the mapping is ignored**: for the
+  source of the cluster itself, the comment says that the checkout does not have the ref, as
+  if it was not listed; for any other, nothing says so and its diff stays empty.
 - An `OCIRepository` pinned to a digest or a semver range is not read from the pull
   request, even listed.
 
@@ -381,6 +386,8 @@ keep only `Secret` in `helmrelease-skip-kinds` (this replaces the former job-lev
   `version` set side by side (NVIDIA `ClusterPolicy`, whose driver images fail to scan: the
   operator adds the node OS to their tag). A custom resource that splits an image into
   `repository` and `tag` fields is not scanned.
+- The comment can say "unchanged" although nothing was rendered when a `FluxInstance` syncs
+  from an `OCIRepository` pinned to a digest (`ref: sha256:…`): flate does not report it.
 - When git does not hold what applies the `path`, such as with a `FluxInstance` that lives only
   in the cluster, objects sitting directly in it, next to the Kustomizations, are not compared
   if a file there is not a Kubernetes object, two have the same kind and name, or a

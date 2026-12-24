@@ -3,6 +3,7 @@
 # Runs flate with a time limit: some trees make it loop forever. Writes <output>.json and
 # <output>.err, its stderr, also printed for the job log. flate-notes.sh reads the latter: some
 # renders are incomplete, or worth a warning, without any trace in the JSON.
+# The latter also gets the names of the Kustomization applying the cluster path and its source.
 # Exits as flate does; a run cut short leaves an empty JSON and says so in both logs.
 # RENDER_TIMEOUT: seconds, not FLATE_TIMEOUT as flate reads every FLATE_* variable.
 set -euo pipefail
@@ -34,4 +35,14 @@ else
   # Not a render failure but, for one, a source root no source matches
   sed -n 's/^flate error: /::error::flate: /p' "$out.err" >&2
 fi
+# The Kustomization that applies the cluster path, and its source: when flate cannot read that
+# one, nothing is rendered, and only its name tells it from any other
+while (( $# > 1 )); do
+  if [[ $1 == --path && -f $2/gotk-sync.yaml ]]; then
+    yq -r --no-doc 'select(.kind == "Kustomization") | (.metadata.namespace // "flux-system") as $ns
+      | "cluster sync: " + $ns + "/" + .metadata.name + " from " + (.spec.sourceRef.namespace // $ns) + "/" + (.spec.sourceRef.name // "")' \
+      "$2/gotk-sync.yaml" >> "$out.err" 2> /dev/null || true
+  fi
+  shift
+done
 exit "$rc"

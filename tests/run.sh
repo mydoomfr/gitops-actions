@@ -578,6 +578,11 @@ check "cuts a run short, without a truncated output" bash -c '
   FLATE_SLEEP=20 RENDER_TIMEOUT=1 "$1" ks diff ks 2> log.txt; [[ $? == 124 ]] &&
   grep -q "^::error::flate did not finish in 1 s (diff ks)" log.txt && grep -q "Some" log.txt &&
   [[ ! -s ks.json && $(cat ks.err) == "flate did not finish in 1 s: diff ks" ]]' _ "$lib/flate.sh"
+mkdir sync
+printf '%s\n' 'kind: GitRepository' 'metadata: {name: fleet, namespace: apps}' '---' 'kind: Kustomization' \
+  'metadata: {name: sync, namespace: apps}' 'spec: {sourceRef: {kind: GitRepository, name: fleet}}' > sync/gotk-sync.yaml
+"$lib/flate.sh" ks diff ks --path sync --path-orig sync 2> log.txt
+check "leaves the name of the cluster sync to flate-notes.sh, once" bash -c '[[ $(tail -1 ks.err) == "cluster sync: apps/sync from apps/fleet" && $(grep -c "^cluster sync" ks.err) == 1 ]]'
 mkdir broken && printf '%s\n' '#!/usr/bin/env bash' "echo 'flate error: no such source' >&2; exit 1" > broken/flate && chmod +x broken/flate
 check "annotates the error of flate" bash -c \
   'PATH=$PWD/broken:$PATH "$1" hr diff hr 2> log.txt; [[ $? == 1 ]] && grep -qx "::error::flate: no such source" log.txt' _ "$lib/flate.sh"
@@ -598,7 +603,7 @@ check "every flate run of the actions has the limit" bash -c '
 
 echo "# flate warnings"
 mkdir "$work/notes" && cd "$work/notes"
-echo '{"changes": [], "suppressed": []}' | tee hr.json ks.json pin.json creds.json error.json > late.json
+echo '{"changes": [], "suppressed": []}' | tee hr.json ks.json pin.json branch.json oci.json empty.json creds.json many.json error.json > late.json
 cp "$fixtures/flate-stderr.txt" ks.err
 "$lib/flate-notes.sh" hr.json ks.json > notes.json
 check "keeps only the warnings the pull request adds" diff <(jq -r '.added[]' notes.json) - << 'EOF2'
@@ -611,23 +616,59 @@ check "a second source pinned to a ref flate fetches is not an incomplete render
 cat > pin.err << 'EOF2'
   ⚠ warnings (2)
     [SourceRefUnavailable] orig snapshot: GitRepository flux-system/flux-system: declared source ref cannot be satisfied locally; using normal source fetch
-      semver:>=1.0.0, <2.0.0, ref unavailable in this tree's repository or checkout options require fetching
+      semver:>=0.9.0, ref unavailable in this tree's repository or checkout options require fetching
     [SourceRefUnavailable] current snapshot: GitRepository clusters/a: flux-system/flux-system: declared source ref cannot be satisfied locally; using normal source fetch
       semver:>=1.0.0, <2.0.0, ref unavailable in this tree's repository or checkout options require fetching
 EOF2
 printf '%s\n' '    [SourceCredentialsUnavailable] orig snapshot: HelmRelease default/c: secret default/creds not found' \
-  '    [SourceCredentialsUnavailable] current snapshot: HelmRelease default/c: secret default/creds not found' > creds.err
+  '    [SourceCredentialsUnavailable] current snapshot: HelmRelease default/c: secret default/creds not found' \
+  '    [SourceCredentialsUnavailable] current snapshot: Kustomization default/k: secret default/creds not found' > creds.err
+sed 's/semver:>=1.0.0, <2.0.0/branch:main/' pin.err > branch.err
+external='external source OCIRepository.source.toolkit.fluxcd.io'
+printf '%s\n' "    [ExternalSource] orig snapshot: Kustomization flux-system/flux-system: $external/flux-system/manifests is outside the local tree; not rendered" \
+  "    [ExternalSource] current snapshot: Kustomization flux-system/flux-system: $external/flux-system/manifests is outside the local tree; not rendered" \
+  "    [ExternalSource] orig snapshot: Kustomization podinfo/podinfo: $external/podinfo/podinfo is outside the local tree; not rendered" \
+  "    [ExternalSource] current snapshot: Kustomization podinfo/podinfo: $external/podinfo/podinfo is outside the local tree; not rendered" \
+  'cluster sync: flux-system/flux-system from flux-system/manifests' > oci.err
+printf '    [EmptyScan] %s snapshot: no Flux Kustomization or HelmRelease objects found under the input path\n' orig current > empty.err
+for i in $(seq 100 111); do echo "    [SourceCredentialsUnavailable] current snapshot: HelmRelease default/r$i: secret default/creds not found"; done > many.err
 echo 'flate did not finish in 120 s: diff hr' > late.err
 echo 'flate error: source root selector "a=." did not match a source' > error.err
 check "says why a render misses changes without an error" diff \
-  <("$lib/flate-notes.sh" pin.json creds.json error.json late.json | jq -r '.incomplete[]') - << 'EOF2'
+  <("$lib/flate-notes.sh" pin.json empty.json creds.json error.json late.json | jq -r '.incomplete[]') - << 'EOF2'
 flate did not finish in 120 s (`diff hr`): the changes it would list are missing.
 flate failed with `source root selector "a=." did not match a source`: changes may be missing.
-The checkout does not have the ref `semver:>=1.0.0, <2.0.0` of the GitRepository `flux-system/flux-system`: what the cluster reads from it was not rendered.
+The checkout does not have the ref `semver:>=1.0.0, <2.0.0` of the GitRepository `flux-system/flux-system`: what the cluster reads from it was not rendered. Unless it sets `recurseSubmodules`, list it in the `source-roots` input of `flux-setup` to review the pull request.
+flate found no Kustomization or HelmRelease in the cluster path: nothing was rendered.
 `HelmRelease default/c` was not rendered: its source cannot be fetched (`secret default/creds not found`).
+`Kustomization default/k` was not rendered: its source cannot be fetched (`secret default/creds not found`).
 EOF2
+check "says that the OCIRepository of the cluster was not read, not that of a Kustomization" \
+  test "$("$lib/flate-notes.sh" oci.json | jq -r '.incomplete[]')" = \
+  "The OCIRepository \`flux-system/manifests\` the cluster is applied from is not read from the pull request, as when it is pinned to a digest or a \`semver\` range: nothing was rendered."
+check "does not promise source-roots for a branch, which only submodules keep out" bash -c '
+  "$1" branch.json | jq -e ".incomplete | length == 1 and (.[0] | contains(\"(\`branch:main\`), as when it sets \`recurseSubmodules\`\") and (contains(\"source-roots\") | not))"' _ "$lib/flate-notes.sh"
+printf '    [EmptyScan] orig snapshot: no Flux Kustomization or HelmRelease objects found under the input path\n' > empty.err
+check "a cluster the pull request creates is not an empty one" bash -c '"$1" empty.json | jq -e ".incomplete == []"' _ "$lib/flate-notes.sh"
+sed 's|/flux-system: declared|/fleet: declared|' pin.err > named.err
+echo '{}' > named.json
+check "leaves out a pinned source that is not the one of the cluster" bash -c '"$1" named.json | jq -e ".incomplete == []"' _ "$lib/flate-notes.sh"
+printf '%s\n' '    [ExternalSource] current snapshot: Kustomization flux-system/sync: external source GitRepository.source.toolkit.fluxcd.io/flux-system/fleet is outside the local tree; not rendered' \
+  '    [SourceRefUnavailable] current snapshot: GitRepository podinfo/podinfo: declared source ref cannot be satisfied locally; using normal source fetch' \
+  'cluster sync: flux-system/sync from flux-system/fleet' >> named.err
+check "tells the ref of a cluster source with another name, once" bash -c '"$1" named.json |
+  jq -e ".incomplete | length == 1 and (.[0] | contains(\"of the GitRepository \`flux-system/fleet\`\"))"' _ "$lib/flate-notes.sh"
+check "caps the producers not rendered" bash -c '"$1" many.json |
+  jq -e ".incomplete | length == 11 and (.[9] | contains(\"r109\")) and (.[10] | startswith(\"2 more \"))"' _ "$lib/flate-notes.sh"
 : > odd.json
 printf '    [StaleValues] current snapshot: `<b>@me` %0400d\n    [StaleValues]\n    [SourceRefUnavailable] reworded\n    []\n\xff\n' 0 > odd.err
+printf '    [\033[33mStaleValues\033[0m] current snapshot: HelmRelease a/b: values not used by the chart\n      x\r\r# y\r\n' > cr.err
+: > cr.json
+check "keeps a warning on one line, without its colors" bash -c \
+  '[[ $("$1" cr.json | jq -r ".added[]") == "\`StaleValues\`: \`HelmRelease a/b: values not used by the chart: x # y \`" ]]' _ "$lib/flate-notes.sh"
+printf '    [%s] current snapshot: text\n' StaleValues OmittedValues UnresolvedSubstitution ConflictingProducers MissingCRD ExternalSource EmptyScan BootstrapAliases > cr.err
+check "lists the categories a reviewer can act on" bash -c \
+  '[[ $("$1" cr.json | jq -r "[.added[] | split(\"\`\")[1]] | join(\" \")") == "ConflictingProducers ExternalSource MissingCRD OmittedValues StaleValues UnresolvedSubstitution" ]]' _ "$lib/flate-notes.sh"
 check "escapes and shortens a warning, and ignores the text it does not know" bash -c \
   '"$1" odd.json | jq -e ".incomplete == [] and (.added | length) == 1 and (.added[0] | length < 330 and startswith(\"\`StaleValues\`: \`\u0027<b>@me\u0027 000\"))"' _ "$lib/flate-notes.sh"
 check "reads outputs without a stderr file" bash -c '[[ $("$1" "$2" | jq -c .) == "{\"incomplete\":[],\"added\":[]}" ]]' _ "$lib/flate-notes.sh" hr.json

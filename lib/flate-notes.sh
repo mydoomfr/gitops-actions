@@ -16,32 +16,51 @@ jq -Rn '
   # concern the runner
   ["StaleValues", "OmittedValues", "UnresolvedSubstitution", "ConflictingProducers",
    "MissingCRD", "ExternalSource"] as $shown
-  | def code: "`\(gsub("`"; "\u0027") | if length > 300 then .[:299] + "…" else . end)`";
+  # On one line: Markdown ends the span at a blank one, and a lone carriage return makes a line
+  | def code: "`\(gsub("[\u0000-\u001f\u007f]+"; " ") | gsub("`"; "\u0027") | if length > 300 then .[:299] + "…" else . end)`";
   [inputs | gsub("\u001b\\[[0-9;]*m"; "")] as $lines
   # "    [Category] orig snapshot: text (×2)", then an optional line of comma-separated details
   | [range($lines | length) as $i | $lines[$i]
       | capture("^    \\[(?<category>[A-Za-z]+)\\] ((?<side>orig|current) snapshot: )?(?<text>.*?)( \\(×[0-9]+\\))?$")
       | .details = ($lines[$i + 1] // "" | if test("^      \\S") then ltrimstr("      ") | split(", ") else [] end)]
     as $warnings
+  # What applies the cluster path, and the source it reads
+  | [$lines[] | capture("^cluster sync: (?<id>\\S+) from (?<source>\\S+)$")] as $syncs
+  # Without the tag, commit or semver range a GitRepository is pinned to, flate renders nothing
+  # of the cluster and still succeeds. It prints the same for another source of this repository
+  # pinned this way, which it then fetches. Without a sync in git, such as with a FluxInstance,
+  # the source named after its namespace, as Flux Operator does, is taken for the one that counts
+  | [$warnings[] | select(.category == "SourceRefUnavailable")
+      | . + (.text | capture("^GitRepository (.+: )?(?<id>[^/ ]+/[^/ ]+): "))
+      | select(if $syncs == [] then .id | test("^([^/]+)/\\1$") else .id | IN($syncs[].source) end)] as $missing
   | {
       incomplete: (
         [$lines[] | capture("^flate did not finish in (?<limit>[0-9]+) s: (?<command>.+)$")
           | "flate did not finish in \(.limit) s (\(.command | code)): the changes it would list are missing."]
         + ([$lines[] | capture("^flate error: (?<error>.+)$").error] | unique
           | map("flate failed with \(code): changes may be missing."))
-        # Without the tag, commit or semver range the cluster syncs from, flate renders none of
-        # it and still succeeds. It prints the same for another source of this repository pinned
-        # this way, which it then fetches: only the one flux bootstrap and Flux Operator name
-        # after its namespace counts
-        + ([$warnings[] | select(.category == "SourceRefUnavailable")
-            | . + (.text | capture("^GitRepository (.+: )?(?<id>(?<ns>[^/ ]+)/\\k<ns>): "))]
-          | group_by(.id) | map(last
+        + ($missing | group_by(.id) | map(last
             | (.details | join(", ") | split(", ref unavailable")[0] // "") as $ref
-            | "The checkout does not have the ref\(if $ref != "" then " \($ref | code)" else "" end) of the GitRepository \(.id | code): what the cluster reads from it was not rendered."))
+            # A branch is never missing: flate leaves out a source that sets recurseSubmodules
+            | if $ref | startswith("branch:")
+              then "The GitRepository \(.id | code) cannot be read from the checkout (\($ref | code)), as when it sets `recurseSubmodules`: what the cluster reads from it was not rendered."
+              else "The checkout does not have the ref\(if $ref != "" then " \($ref | code)" else "" end) of the GitRepository \(.id | code): what the cluster reads from it was not rendered. Unless it sets `recurseSubmodules`, list it in the `source-roots` input of `flux-setup` to review the pull request."
+              end))
+        # An OCIRepository on a digest or a semver range has no such warning: flate names the
+        # Kustomization reading it
+        + ([$warnings[] | select(.category == "ExternalSource").text
+            | capture("^Kustomization (.+: )?(?<by>[^/ ]+/[^/ ]+): external source (?<kind>[A-Za-z]+)[^/]*/(?<id>\\S+) ")
+            | select((.by | IN($syncs[].id)) and (.id | IN($missing[].id) | not))
+            | "The \(.kind) \(.id | code) the cluster is applied from is not read from the pull request, as when it is pinned to a digest or a `semver` range: nothing was rendered."] | unique)
+        # Not for the base alone: the pull request may create the cluster
+        + ([$warnings[] | select(.category == "EmptyScan" and .side != "orig")
+            | "flate found no Kustomization or HelmRelease in the cluster path: nothing was rendered."] | unique)
         # allow-missing-kinds: Secret, for a source with credentials. Printed when the producer changes
         + ([$warnings[] | select(.category == "SourceCredentialsUnavailable").text
             | capture("^(?<producer>(HelmRelease|Kustomization) .+?): (?<reason>.+)$")
-            | "\(.producer | code) was not rendered: its source cannot be fetched (\(.reason | code))."] | unique)),
+            | "\(.producer | code) was not rendered: its source cannot be fetched (\(.reason | code))."] | unique
+          # A shared source can stop hundreds of them, and a comment has a maximum size
+          | .[:10] + if length > 10 then ["\(length - 10) more were not rendered for the same reason: see the run logs."] else [] end)),
       added: (
         [$warnings[] | select(.category | IN($shown[]))] as $w
         | (reduce ($w[] | select(.side == "orig")) as $o ({}; .["\($o.category) \($o.text)"] += [$o.details])) as $orig
