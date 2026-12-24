@@ -4,8 +4,9 @@ Each behavior `lib/flux-lint.jq` assumes, checked in the upstream source. Write 
 with its source, before the rule. Every case of [cases.yaml](cases.yaml) names the rows
 it checks in `refs`, and `tests/run.sh` fails when a row has no case.
 
-Read at Kubernetes v1.37.3, kustomize-controller v1.10.2 (fluxcd/pkg ssa v0.83.0),
-helm-controller v1.7.2, source-controller v1.10.2, Helm v4.3.2 and flate v0.8.0.
+Read at Kubernetes v1.37.3, kustomize-controller v1.10.3 (fluxcd/pkg ssa v0.83.1),
+helm-controller v1.7.3, source-controller v1.10.3, flux-operator v0.65.0, Helm v4.3.3 and
+flate v0.8.3.
 
 ## Kubernetes
 
@@ -31,32 +32,32 @@ helm-controller v1.7.2, source-controller v1.10.2, Helm v4.3.2 and flate v0.8.0.
 
 | Id | Behavior | In the lint | Source |
 |---|---|---|---|
-| F1 | `kustomize.toolkit.fluxcd.io/force: enabled`, as a label or an annotation, on the manifest or the object in the cluster, value in any case, makes kustomize-controller delete and recreate an object it cannot apply (any 409 or 422, not only immutable fields). `spec.force` forces every object | `force` note, under a Kustomization; `spec.force` is not read | [manager_apply.go](https://github.com/fluxcd/pkg/blob/ssa/v0.83.0/ssa/manager_apply.go#L667-L678) |
-| F2 | helm-controller does not read that annotation; its `spec.upgrade.force` replaces objects under client-side apply, it does not recreate them | no `force` note under a HelmRelease | [upgrade.go](https://github.com/fluxcd/helm-controller/blob/v1.7.2/internal/action/upgrade.go#L77-L78) |
-| F3 | `prune: disabled`, `reconcile: disabled` and `ssa: Ignore` (`kustomize.toolkit.fluxcd.io/`, label or annotation) exclude an object from deletion, read on the object in the cluster: adding one in the commit that removes the object protects nothing | removal kept, read on the old side | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.2/internal/controller/kustomization_controller.go#L1505-L1521) |
-| F4 | `prune: true` deletes what the source no longer renders; `prune: false` deletes nothing. Nothing is deleted while the Kustomization is suspended | `removed` or `not-pruned`; suspension is not read | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.2/internal/controller/kustomization_controller.go#L1192-L1194) |
-| F5 | A deleted Kustomization collects its objects by `deletionPolicy`: `MirrorPrune` (default) follows `prune`, `Delete` and `WaitForTermination` delete, `Orphan` keeps | fate of a removed Kustomization | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.2/internal/controller/kustomization_controller.go#L1248-L1267) |
-| F6 | Garbage collection deletes only objects whose `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels still name the Kustomization | a moved object is deleted if the old producer reconciles first | [manager_delete.go](https://github.com/fluxcd/pkg/blob/ssa/v0.83.0/ssa/manager_delete.go#L77-L89) |
-| F7 | Deleting a HelmRelease uninstalls the release, unless it is suspended | fate of a removed HelmRelease; suspension is not read | [helmrelease_controller.go](https://github.com/fluxcd/helm-controller/blob/v1.7.2/internal/controller/helmrelease_controller.go#L467-L478) |
-| F8 | A Kustomization takes over an object another one applied, by relabelling it, with no check of the previous owner | a move is a removal only if the old producer wins the race | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.2/internal/controller/kustomization_controller.go#L494-L498) |
+| F1 | `kustomize.toolkit.fluxcd.io/force: enabled`, as a label or an annotation, on the manifest or the object in the cluster, value in any case, makes kustomize-controller delete and recreate an object it cannot apply (any 409 or 422, not only immutable fields). `spec.force` forces every object | `force` note, under a Kustomization; `spec.force` is not read | [manager_apply.go](https://github.com/fluxcd/pkg/blob/ssa/v0.83.1/ssa/manager_apply.go#L667-L678) |
+| F2 | helm-controller does not read that annotation; its `spec.upgrade.force` replaces objects under client-side apply, it does not recreate them | no `force` note under a HelmRelease | [upgrade.go](https://github.com/fluxcd/helm-controller/blob/v1.7.3/internal/action/upgrade.go#L77-L78) |
+| F3 | `prune: disabled`, `reconcile: disabled` and `ssa: Ignore` (`kustomize.toolkit.fluxcd.io/`, label or annotation) exclude an object from deletion, read on the object in the cluster: adding one in the commit that removes the object protects nothing | removal kept, read on the old side | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.3/internal/controller/kustomization_controller.go#L1505-L1521) |
+| F4 | `prune: true` deletes what the source no longer renders; `prune: false` deletes nothing. Nothing is deleted while the Kustomization is suspended | `removed` or `not-pruned`; suspension is not read | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.3/internal/controller/kustomization_controller.go#L1192-L1194) |
+| F5 | A deleted Kustomization collects its objects by `deletionPolicy`: `MirrorPrune` (default) follows `prune`, `Delete` and `WaitForTermination` delete, `Orphan` keeps | fate of a removed Kustomization | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.3/internal/controller/kustomization_controller.go#L1248-L1267) |
+| F6 | Garbage collection deletes only objects whose `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels still name the Kustomization | a moved object is deleted if the old producer reconciles first | [manager_delete.go](https://github.com/fluxcd/pkg/blob/ssa/v0.83.1/ssa/manager_delete.go#L77-L89) |
+| F7 | Deleting a HelmRelease uninstalls the release, unless it is suspended | fate of a removed HelmRelease; suspension is not read | [helmrelease_controller.go](https://github.com/fluxcd/helm-controller/blob/v1.7.3/internal/controller/helmrelease_controller.go#L467-L478) |
+| F8 | A Kustomization takes over an object another one applied, by relabelling it, with no check of the previous owner | a move is a removal only if the old producer wins the race | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.3/internal/controller/kustomization_controller.go#L494-L498) |
 | F9 | A ResourceSet deletes, after its steps are applied, the objects of its inventory it no longer renders, and all of them when it is deleted, except those with `fluxcd.controlplane.io/prune: disabled`; it has no `prune` setting | fate of an object whose old producer is a ResourceSet, which flate names since 0.8.1 | [resourceset_controller.go](https://github.com/controlplaneio-fluxcd/flux-operator/blob/v0.65.0/internal/controller/resourceset_controller.go#L693-L718) |
 
 ## Helm
 
 | Id | Behavior | In the lint | Source |
 |---|---|---|---|
-| H1 | An upgrade deletes the objects of the previous manifest the new one lacks, without checking their ownership | `removed` under a HelmRelease | [client.go](https://github.com/helm/helm/blob/v4.3.2/pkg/kube/client.go#L657-L699) |
-| H2 | `helm.sh/resource-policy: keep` spares an object on upgrade (read on the object in the cluster, exact value) and on uninstall (read in the stored manifest); not a hook | removal kept, read on the old side | [client.go](https://github.com/helm/helm/blob/v4.3.2/pkg/kube/client.go#L680-L683) |
-| H3 | The CRDs of `crds/` are never in the release manifest: never upgraded nor deleted. CRDs of `templates/` are deleted like any object | detail of `removed` for a CRD under a HelmRelease | [install.go](https://github.com/helm/helm/blob/v4.3.2/pkg/action/install.go#L331-L337) |
-| H4 | Hooks are created, never updated; the delete policy, `before-hook-creation` by default, deletes the previous one first. With a policy without it nor `hook-succeeded`, the previous Job stays and the new one fails | hook Jobs pass unless their policy keeps the previous one | [hooks.go](https://github.com/helm/helm/blob/v4.3.2/pkg/action/hooks.go#L76-L107) |
+| H1 | An upgrade deletes the objects of the previous manifest the new one lacks, without checking their ownership | `removed` under a HelmRelease | [client.go](https://github.com/helm/helm/blob/v4.3.3/pkg/kube/client.go#L657-L699) |
+| H2 | `helm.sh/resource-policy: keep` spares an object on upgrade (read on the object in the cluster, exact value) and on uninstall (read in the stored manifest); not a hook | removal kept, read on the old side | [client.go](https://github.com/helm/helm/blob/v4.3.3/pkg/kube/client.go#L680-L683) |
+| H3 | The CRDs of `crds/` are never in the release manifest: never upgraded nor deleted. CRDs of `templates/` are deleted like any object | detail of `removed` for a CRD under a HelmRelease | [install.go](https://github.com/helm/helm/blob/v4.3.3/pkg/action/install.go#L331-L337) |
+| H4 | Hooks are created, never updated; the delete policy, `before-hook-creation` by default, deletes the previous one first. With a policy without it nor `hook-succeeded`, the previous Job stays and the new one fails | hook Jobs pass unless their policy keeps the previous one | [hooks.go](https://github.com/helm/helm/blob/v4.3.3/pkg/action/hooks.go#L76-L107) |
 
 ## Versions
 
 | Id | Behavior | In the lint | Source |
 |---|---|---|---|
-| R1 | An OCIRepository selects its artifact with `ref.digest`, `ref.semver` (narrowed by `semverFilter`) or `ref.tag`; a GitRepository with `ref.commit`, `name`, `semver`, `tag` or `branch` | routine: a tag, digest or semver range; not a branch, a commit or a filter | [ocirepository_types.go](https://github.com/fluxcd/source-controller/blob/v1.10.2/api/v1/ocirepository_types.go#L152-L170) |
-| R2 | A HelmRelease selects its chart version with `spec.chart.spec.version`, or `spec.chart.spec.ref` for an inline OCIRepository; with `chartRef`, from the referenced object | routine: those fields | [helmrelease_types.go](https://github.com/fluxcd/helm-controller/blob/v1.7.2/api/v2/helmrelease_types.go#L372-L437) |
-| R3 | flate leaves out of its diff `helm.sh/chart`, `app.kubernetes.io/version`, `chart` and `checksum/*`, in the labels and annotations of the object, its pod templates and its claim templates | routine: those labels pass, should a render keep them | [strip.go](https://github.com/home-operations/flate/blob/v0.8.0/internal/engine/diff/strip.go#L10-L15) |
+| R1 | An OCIRepository selects its artifact with `ref.digest`, `ref.semver` (narrowed by `semverFilter`) or `ref.tag`; a GitRepository with `ref.commit`, `name`, `semver`, `tag` or `branch` | routine: a tag, digest or semver range; not a branch, a commit or a filter | [ocirepository_types.go](https://github.com/fluxcd/source-controller/blob/v1.10.3/api/v1/ocirepository_types.go#L152-L170) |
+| R2 | A HelmRelease selects its chart version with `spec.chart.spec.version`, or `spec.chart.spec.ref` for an inline OCIRepository; with `chartRef`, from the referenced object | routine: those fields | [helmrelease_types.go](https://github.com/fluxcd/helm-controller/blob/v1.7.3/api/v2/helmrelease_types.go#L372-L437) |
+| R3 | flate leaves out of its diff `helm.sh/chart`, `app.kubernetes.io/version`, `chart` and `checksum/*`, in the labels and annotations of the object, its pod templates and its claim templates | routine: those labels pass, should a render keep them | [strip.go](https://github.com/home-operations/flate/blob/v0.8.3/internal/engine/diff/strip.go#L10-L15) |
 
 ## flate
 
@@ -68,7 +69,7 @@ helm-controller v1.7.2, source-controller v1.10.2, Helm v4.3.2 and flate v0.8.0.
 ## Not checked
 
 - Helm refuses to adopt an existing object without its ownership metadata
-  ([validate.go](https://github.com/helm/helm/blob/v4.3.2/pkg/action/validate.go#L170-L195)):
+  ([validate.go](https://github.com/helm/helm/blob/v4.3.3/pkg/action/validate.go#L170-L195)):
   an object moving from a Kustomization to a HelmRelease fails the HelmRelease until the
   Kustomization deletes it.
 - A suspended Kustomization or HelmRelease applies and deletes nothing (F4, F7).
