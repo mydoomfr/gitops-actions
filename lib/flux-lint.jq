@@ -5,10 +5,11 @@
 
 def lint_id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
 # The producer of a change, with its cluster when flate reports one. flate gives the entry
-# path of the cluster no kind: a Kustomization it does not see applies it
+# path of the cluster no kind: a Kustomization it does not see applies it. Its path stays out
+# of the text: it is the folder given to flate, not always one of the repository
 def cluster_suffix: if (.cluster // "") | IN("", ".") | not then " (\(.cluster))" else "" end;
 def lint_parent: (.parent | if (.kind // "") != "" then "\(.kind) \(lint_id)"
-  else "Kustomization applying \(if (.path // "") != "" then .path else "the entry path" end)" end) + cluster_suffix;
+  else "Kustomization applying the entry path" end) + cluster_suffix;
 
 # API group of a change, "" for the core group: a custom resource may reuse a core kind
 def lint_group: [.apiVersion, .new.apiVersion, .old.apiVersion | strings | select(. != "")][0] // ""
@@ -310,8 +311,19 @@ def producers:
         and ($l["resourceset.fluxcd.controlplane.io/name"] | type) == "string"
       then .parent = {kind: "ResourceSet", name: $l["resourceset.fluxcd.controlplane.io/name"],
         namespace: $l["resourceset.fluxcd.controlplane.io/namespace"]} else . end;
-  .changes |= map(
-    if .producerChange != null then
+  # A path, as Flux or flate writes it: ./clusters/a, clusters/a/, .
+  def segments: split("/") | map(select(. != "" and . != "."));
+  # The Kustomizations the pull request adds, with their path
+  (reduce (.changes[] | select(.status == "added" and is("kustomize.toolkit.fluxcd.io"; ["Kustomization"]))) as $c
+    ({}; .[lint_key($c.cluster; $c.namespace; $c.name)] = (($c.new.spec.path | strings) // "." | segments))) as $created
+  | .changes |= map(
+    # A Kustomization added for the entry path itself, such as the one of a FluxInstance that
+    # git now holds, takes over from what already applies this path, and keeps applying it
+    if .producerChange != null and (.producerChange.from | (.kind // "") == "" and .path != null)
+      and .producerChange.to.kind == "Kustomization"
+      and $created[lint_key(.cluster; .producerChange.to.namespace; .producerChange.to.name)] == (.producerChange.from.path | segments)
+    then del(.producerChange)
+    elif .producerChange != null then
       .producerChange as {$from, $to} | del(.producerChange)
       | (.status = "removed" | .new = null | .parent = $from), (.status = "added" | .old = null | .parent = $to)
     elif .status == "removed" then resourceset("old") else resourceset("new") end);

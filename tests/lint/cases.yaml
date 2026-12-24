@@ -719,7 +719,7 @@
     - {kind: Deployment, name: image, parent: '', from: Kustomization/apps, to: '',
        old: {spec: {template: {spec: {containers: [{image: 'a:1'}]}}}}, new: {spec: {template: {spec: {containers: [{image: 'a:2'}]}}}}}
   expect:
-    - 'removed PersistentVolumeClaim apps/to-entry (Kustomization flux-system/apps): moves to `Kustomization applying clusters/a`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/to-entry (Kustomization flux-system/apps): moves to `Kustomization applying the entry path`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
   routine: false
 
 - name: nothing tells whether what applies the entry path prunes an object it loses
@@ -732,8 +732,8 @@
     - {kind: Deployment, name: image, from: '',
        old: {spec: {template: {spec: {containers: [{image: 'a:1'}]}}}}, new: {spec: {template: {spec: {containers: [{image: 'a:2'}]}}}}}
   expect:
-    - 'removed PersistentVolumeClaim apps/from-entry (Kustomization applying clusters/a): moves to `Kustomization flux-system/apps`, deleted and recreated if `Kustomization applying clusters/a` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
-    - 'removed PersistentVolumeClaim apps/gone (Kustomization applying clusters/a): deleted on merge if the Kustomization prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/from-entry (Kustomization applying the entry path): moves to `Kustomization flux-system/apps`, deleted and recreated if `Kustomization applying the entry path` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/gone (Kustomization applying the entry path): deleted on merge if the Kustomization prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
   routine: false
 
 - name: an image bump alone in a move from the entry path is not routine
@@ -751,8 +751,8 @@
     - {kind: StatefulSet, name: forced, parent: '', old: {spec: {serviceName: a}},
        new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/force: enabled}}, spec: {serviceName: b}}}
   expect:
-    - 'immutable-field StatefulSet apps/db (Kustomization applying clusters/a): `spec.serviceName` changed'
-    - 'immutable-field StatefulSet apps/forced (Kustomization applying clusters/a): `spec.serviceName` changed (Flux `force` enabled: recreated)'
+    - 'immutable-field StatefulSet apps/db (Kustomization applying the entry path): `spec.serviceName` changed'
+    - 'immutable-field StatefulSet apps/forced (Kustomization applying the entry path): `spec.serviceName` changed (Flux `force` enabled: recreated)'
 
 - name: a renamed Kustomization moves its objects
   refs: [D1, F5, F6]
@@ -949,3 +949,23 @@
     - {kind: PersistentVolumeClaim, name: no-hook, old: {metadata: {annotations: {helm.sh/hook: pre-install}}}}
   expect:
     - 'removed PersistentVolumeClaim apps/no-hook (Kustomization flux-system/apps): deleted on merge: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: committing the Kustomization of the entry path moves nothing
+  refs: [D1, F8]
+  changes:
+    - {kind: Kustomization, name: flux-system, parent: Kustomization/flux-system, new: {spec: {prune: true, path: ./clusters/a/}}}
+    - {kind: Kustomization, name: apps, parent: Kustomization/flux-system, from: '', old: {spec: {prune: true}}, new: {spec: {prune: true}}}
+    - {kind: Namespace, name: team, parent: Kustomization/flux-system, from: '', old: {}, new: {}}
+    - {kind: Kustomization, name: other, parent: Kustomization/flux-system, new: {spec: {prune: true, path: ./other}}}
+    - {kind: PersistentVolumeClaim, name: data, parent: Kustomization/other, from: '', old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/data (Kustomization applying the entry path): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization applying the entry path` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+  routine: false
+
+- name: dropping the Kustomization of the entry path from git can delete everything it applied
+  refs: [D1, F5]
+  changes:
+    - {kind: Kustomization, name: flux-system, parent: Kustomization/flux-system, old: {spec: {prune: true, path: ./clusters/a}}}
+    - {kind: Kustomization, name: apps, parent: '', from: Kustomization/flux-system, to: '', old: {spec: {prune: true}}, new: {spec: {prune: true}}}
+  expect:
+    - 'removed Kustomization flux-system/apps (Kustomization flux-system/flux-system): moves to `Kustomization applying the entry path`, deleted and recreated if `Kustomization flux-system/flux-system` reconciles first and prunes: deleting it deletes every object it applied'
