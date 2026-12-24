@@ -265,11 +265,16 @@ def removals($ctx; $kinds):
            elif .fate == "" then "deleted on merge if the Kustomization prunes" else "deleted on merge" end)
            + (removal_risk | if . != "" then ": \(.)" else "" end))}),
     # flate can print the removal of a Kustomization without the objects it applied: Flux
-    # deletes them all the same (D2)
-    (($removed | map({(lint_parent): true}) | add // {}) as $listed
+    # deletes them all the same (D2). One that applies itself, as flux bootstrap writes it,
+    # is no such object, nor is its source: git can lose the two alone
+    (def applied: "Kustomization \(lint_id)\(cluster_suffix)";
+      ($removed | map(select(applied == lint_parent) | {(applied): true}) | add // {}) as $selves
+      | ($removed | map(select(applied != lint_parent
+            and (lint_group != "source.toolkit.fluxcd.io" or $selves[lint_parent] == null))
+          | {(lint_parent): true}) | add // {}) as $listed
       | $removed[] | select($kinds != [] and .to == null and is("kustomize.toolkit.fluxcd.io"; ["Kustomization"]))
       | select((.fate | IN("deleted", "")) and collects
-          and $listed["Kustomization \(lint_id)\(cluster_suffix)"] == null)
+          and $listed[applied] == null)
       | {resource: "\(.kind) \(lint_id)", parent: lint_parent, rule: "removed",
          detail: ("deleted on merge" + (if .fate == "" then " if the Kustomization prunes," else "" end)
            + " with every object it applied, and this diff lists none of them")}),

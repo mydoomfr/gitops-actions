@@ -1003,3 +1003,14 @@
     - {kind: Kustomization, name: apps, parent: '', from: Kustomization/flux-system, to: '', old: {spec: {prune: true}}, new: {spec: {prune: true}}}
   expect:
     - 'removed Kustomization flux-system/apps (Kustomization flux-system/flux-system): moves to `Kustomization applying the entry path`, deleted and recreated if `Kustomization flux-system/flux-system` reconciles first and prunes: deleting it deletes every object it applied'
+
+- name: a bootstrap git drops alone deletes what it applied, which the diff shows unchanged
+  refs: [D1, D2, F5]
+  changes:
+    - {kind: Kustomization, name: flux-system, parent: Kustomization/flux-system, old: {spec: {prune: true, path: ./clusters/a}}}
+    - {kind: GitRepository, name: flux-system, parent: Kustomization/flux-system, old: {apiVersion: source.toolkit.fluxcd.io/v1}}
+    # The objects of this one are listed: a source is all it applied
+    - {kind: Kustomization, name: repositories, parent: Kustomization/apps, old: {spec: {prune: true}}}
+    - {kind: GitRepository, name: charts, parent: Kustomization/repositories, old: {apiVersion: source.toolkit.fluxcd.io/v1}}
+  expect:
+    - 'removed Kustomization flux-system/flux-system (Kustomization flux-system/flux-system): deleted on merge if the Kustomization prunes, with every object it applied, and this diff lists none of them'
