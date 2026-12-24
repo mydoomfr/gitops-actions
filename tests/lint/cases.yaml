@@ -676,3 +676,341 @@
        new: {metadata: {annotations: {helm.sh/hook: pre-install, helm.sh/hook-delete-policy: 3}}, spec: {}}}
   expect: []
   routine: false
+
+# flate 0.8.1+ prints an object that changes producer once, with producerChange (D1)
+
+- name: a move flate pairs can still be deleted before its new producer applies it
+  refs: [D1, F6, F8]
+  prune: {apps: true, other: true, legacy: false}
+  changes:
+    - {kind: PersistentVolumeClaim, name: moved, parent: Kustomization/other, from: Kustomization/apps, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: hedged, parent: Kustomization/other, from: Kustomization/unlisted, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: kept, parent: Kustomization/other, from: Kustomization/apps,
+       old: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/prune: disabled}}}, new: {}}
+    - {kind: ConfigMap, name: from-legacy, parent: Kustomization/other, from: Kustomization/legacy, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/hedged (Kustomization flux-system/unlisted): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization flux-system/unlisted` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/moved (Kustomization flux-system/apps): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: an immutable field changed in a move flate pairs still fails
+  refs: [D1, K1]
+  prune: {infra: true}
+  changes:
+    - {kind: StatefulSet, name: db, parent: Kustomization/data, from: Kustomization/infra,
+       old: {spec: {volumeClaimTemplates: [{spec: {resources: {requests: {storage: 1Gi}}}}]}},
+       new: {spec: {volumeClaimTemplates: [{spec: {resources: {requests: {storage: 2Gi}}}}]}}}
+  expect:
+    - 'immutable-field StatefulSet apps/db (Kustomization flux-system/data): `spec.volumeClaimTemplates` changed'
+    - 'removed StatefulSet apps/db (Kustomization flux-system/infra): moves to `Kustomization flux-system/data`, deleted and recreated if `Kustomization flux-system/infra` reconciles first: its pods stop, its PersistentVolumeClaims stay'
+
+- name: an image bump in a move flate pairs is not routine
+  refs: [D1, R1]
+  changes:
+    - {kind: Deployment, parent: Kustomization/other, from: Kustomization/apps,
+       old: {spec: {template: {spec: {containers: [{image: 'a:1'}]}}}}, new: {spec: {template: {spec: {containers: [{image: 'a:2'}]}}}}}
+  expect: []
+  routine: false
+
+- name: an object the entry path takes over can still be deleted by its old producer
+  refs: [D1, F6, F8]
+  prune: {apps: true}
+  changes:
+    - {kind: PersistentVolumeClaim, name: to-entry, parent: '', from: Kustomization/apps, to: '', old: {}, new: {}}
+    - {kind: Deployment, name: image, parent: '', from: Kustomization/apps, to: '',
+       old: {spec: {template: {spec: {containers: [{image: 'a:1'}]}}}}, new: {spec: {template: {spec: {containers: [{image: 'a:2'}]}}}}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/to-entry (Kustomization flux-system/apps): moves to `Kustomization applying the entry path`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+  routine: false
+
+- name: nothing tells whether what applies the entry path prunes an object it loses
+  refs: [D1, F3, F4]
+  prune: {apps: true}
+  changes:
+    - {kind: PersistentVolumeClaim, name: from-entry, from: '', old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: kept, from: '', old: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/prune: disabled}}}, new: {}}
+    - {kind: PersistentVolumeClaim, name: gone, parent: '', old: {}}
+    - {kind: Deployment, name: image, from: '',
+       old: {spec: {template: {spec: {containers: [{image: 'a:1'}]}}}}, new: {spec: {template: {spec: {containers: [{image: 'a:2'}]}}}}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/from-entry (Kustomization applying the entry path): moves to `Kustomization flux-system/apps`, deleted and recreated if `Kustomization applying the entry path` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/gone (Kustomization applying the entry path): deleted on merge if the Kustomization prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+  routine: false
+
+- name: an image bump alone in a move from the entry path is not routine
+  refs: [D1, R1]
+  changes:
+    - {kind: Deployment, from: '',
+       old: {spec: {template: {spec: {containers: [{image: 'a:1'}]}}}}, new: {spec: {template: {spec: {containers: [{image: 'a:2'}]}}}}}
+  expect: []
+  routine: false
+
+- name: an immutable field changed on the entry path fails, unless forced
+  refs: [D1, F1, K1]
+  changes:
+    - {kind: StatefulSet, name: db, parent: '', old: {spec: {serviceName: a}}, new: {spec: {serviceName: b}}}
+    - {kind: StatefulSet, name: forced, parent: '', old: {spec: {serviceName: a}},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/force: enabled}}, spec: {serviceName: b}}}
+  expect:
+    - 'immutable-field StatefulSet apps/db (Kustomization applying the entry path): `spec.serviceName` changed'
+    - 'immutable-field StatefulSet apps/forced (Kustomization applying the entry path): `spec.serviceName` changed (Flux `force` enabled: recreated)'
+
+- name: a renamed Kustomization moves its objects
+  refs: [D1, F5, F6]
+  prune: {new: true, flux-system: true}
+  changes:
+    - {kind: Kustomization, name: old, parent: Kustomization/flux-system, old: {spec: {prune: true}}}
+    - {kind: Kustomization, name: new, parent: Kustomization/flux-system, new: {spec: {prune: true}}}
+    - {kind: PersistentVolumeClaim, name: data, parent: Kustomization/new, from: Kustomization/old, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/data (Kustomization flux-system/old): moves to `Kustomization flux-system/new`, deleted and recreated if `Kustomization flux-system/old` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a ResourceSet deletes what it no longer renders, without a prune setting
+  refs: [D1, F9]
+  prune: {other: true}
+  changes:
+    - {kind: PersistentVolumeClaim, name: moved, parent: Kustomization/other, from: ResourceSet/tenants, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: kept, parent: Kustomization/other, from: ResourceSet/tenants,
+       old: {metadata: {annotations: {fluxcd.controlplane.io/prune: disabled}}}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/moved (ResourceSet flux-system/tenants): moves to `Kustomization flux-system/other`, but `ResourceSet flux-system/tenants` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a removed ResourceSet its producer leaves in the cluster keeps its objects
+  refs: [F9]
+  prune: {other: true, legacy: false, apps: true}
+  changes:
+    - {kind: ResourceSet, name: left, parent: Kustomization/legacy, old: {}}
+    - {kind: ResourceSet, name: gone, parent: Kustomization/apps, old: {}}
+    - {kind: PersistentVolumeClaim, name: left-data, parent: Kustomization/other, from: ResourceSet/left, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: gone-data, parent: Kustomization/other, from: ResourceSet/gone, old: {}, new: {}}
+  expect:
+    - 'not-pruned ResourceSet flux-system/left (Kustomization flux-system/legacy): removed from git but left in the cluster, where nothing manages it any more'
+    - 'removed PersistentVolumeClaim apps/gone-data (ResourceSet flux-system/gone): moves to `Kustomization flux-system/other`, but `ResourceSet flux-system/gone` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a renamed entry Kustomization, which renders itself, moves what it renders
+  refs: [D1, F6]
+  prune: {new: true}
+  changes:
+    - {kind: Kustomization, name: old, parent: Kustomization/old, old: {spec: {prune: true}}}
+    - {kind: Kustomization, name: new, parent: Kustomization/new, new: {spec: {prune: true}}}
+    - {kind: PersistentVolumeClaim, name: data, parent: Kustomization/new, from: Kustomization/old, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/data (Kustomization flux-system/old): moves to `Kustomization flux-system/new`, deleted and recreated if `Kustomization flux-system/old` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: two removed Kustomizations that render each other do not loop
+  refs: [F5]
+  changes:
+    - {kind: Kustomization, name: a, parent: Kustomization/b, old: {spec: {prune: true}}}
+    - {kind: Kustomization, name: b, parent: Kustomization/a, old: {spec: {prune: true}}}
+    - {kind: PersistentVolumeClaim, name: data, parent: Kustomization/a, old: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/data (Kustomization flux-system/a): deleted on merge if the Kustomization prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a move from a removed ResourceSet or HelmRelease depends on the Kustomization that removes it
+  refs: [D1, F7, F9]
+  changes:
+    - {kind: ResourceSet, name: gone, parent: Kustomization/unlisted, old: {}}
+    - {kind: HelmRelease, name: gone, parent: Kustomization/unlisted, old: {}}
+    - {kind: PersistentVolumeClaim, name: a, parent: Kustomization/other, from: ResourceSet/gone, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: b, parent: HelmRelease/other, from: HelmRelease/gone, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/a (ResourceSet flux-system/gone): moves to `Kustomization flux-system/other`, but `ResourceSet flux-system/gone` can delete it whichever reconciles first, if its Kustomization prunes it: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/b (HelmRelease flux-system/gone): moves to `HelmRelease flux-system/other`, deleted and recreated if its Kustomization prunes `HelmRelease flux-system/gone` first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a removed Kustomization whose objects the diff does not list is flagged itself
+  refs: [D2, F5]
+  prune: {flux-system: true, legacy: false}
+  changes:
+    - {kind: Kustomization, name: silent, parent: Kustomization/flux-system, old: {spec: {prune: true}}}
+    - {kind: Kustomization, name: hedged, parent: Kustomization/unlisted, old: {spec: {prune: false, deletionPolicy: Delete}}}
+    - {kind: Kustomization, name: listed, parent: Kustomization/flux-system, old: {spec: {prune: true}}}
+    - {kind: ConfigMap, name: a, parent: Kustomization/listed, old: {}}
+    - {kind: Kustomization, name: renamed, parent: Kustomization/flux-system, old: {spec: {prune: true}}}
+    - {kind: ConfigMap, name: b, parent: Kustomization/other, from: Kustomization/renamed, old: {}, new: {}}
+    - {kind: Kustomization, name: orphan, parent: Kustomization/flux-system, old: {spec: {prune: true, deletionPolicy: Orphan}}}
+    - {kind: Kustomization, name: unpruned, parent: Kustomization/flux-system, old: {spec: {prune: false}}}
+    - {kind: Kustomization, name: to-entry, parent: Kustomization/flux-system, old: {spec: {prune: true}}}
+    - {kind: ConfigMap, name: c, parent: '', from: Kustomization/to-entry, to: '', old: {}, new: {}}
+    - {kind: Kustomization, name: suspended, parent: Kustomization/flux-system, old: {spec: {prune: true, suspend: true}}}
+    - {kind: Kustomization, name: left, parent: Kustomization/legacy, old: {spec: {prune: true}}}
+  expect:
+    - 'not-pruned Kustomization flux-system/left (Kustomization flux-system/legacy): removed from git but left in the cluster, where nothing manages it any more'
+    - 'removed Kustomization flux-system/hedged (Kustomization flux-system/unlisted): deleted on merge if the Kustomization prunes, with every object it applied, and this diff lists none of them'
+    - 'removed Kustomization flux-system/silent (Kustomization flux-system/flux-system): deleted on merge with every object it applied, and this diff lists none of them'
+
+- name: no kind to flag, no Kustomization flagged for its unlisted objects
+  refs: [D2]
+  prune: {flux-system: true}
+  removal_kinds: []
+  changes:
+    - {kind: Kustomization, name: moved, parent: Kustomization/other, from: Kustomization/flux-system, old: {spec: {prune: true}}, new: {spec: {prune: true}}}
+    - {kind: Kustomization, name: silent, parent: Kustomization/flux-system, old: {spec: {prune: true}}}
+  expect: []
+
+- name: a Flux producer that moves can take its objects along
+  refs: [D1, F5, F7, F9]
+  prune: {flux-system: true, legacy: false}
+  changes:
+    - {kind: Kustomization, name: moved, parent: Kustomization/other, from: Kustomization/flux-system, old: {spec: {prune: true}}, new: {spec: {prune: true}}}
+    - {kind: Kustomization, name: orphan, parent: Kustomization/other, from: Kustomization/flux-system, old: {spec: {prune: true, deletionPolicy: Orphan}}, new: {spec: {prune: true}}}
+    - {kind: HelmRelease, name: chart, parent: Kustomization/other, from: Kustomization/flux-system, old: {}, new: {}}
+    - {kind: HelmRelease, name: suspended, parent: Kustomization/other, from: Kustomization/flux-system, old: {spec: {suspend: true}}, new: {}}
+    - {kind: HelmRelease, name: left, parent: Kustomization/other, from: Kustomization/legacy, old: {}, new: {}}
+    - {kind: ResourceSet, name: tenants, parent: Kustomization/other, from: Kustomization/flux-system, old: {}, new: {}}
+  expect:
+    - 'removed HelmRelease flux-system/chart (Kustomization flux-system/flux-system): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization flux-system/flux-system` reconciles first: deleting it deletes every object it applied'
+    - 'removed Kustomization flux-system/moved (Kustomization flux-system/flux-system): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization flux-system/flux-system` reconciles first: deleting it deletes every object it applied'
+    - 'removed ResourceSet flux-system/tenants (Kustomization flux-system/flux-system): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization flux-system/flux-system` reconciles first: deleting it deletes every object it applied'
+
+- name: an object that moves into a ResourceSet names it, not the Kustomization around it
+  refs: [D1, F6, F9]
+  prune: {apps: true, other: true}
+  changes:
+    - {kind: ResourceSet, name: tenants, parent: Kustomization/other, new: {}}
+    - {kind: PersistentVolumeClaim, name: data, parent: Kustomization/other, from: Kustomization/apps, to: ResourceSet/tenants, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/data (Kustomization flux-system/apps): moves to `ResourceSet flux-system/tenants`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: plain objects converted in place to a ResourceSet, and back
+  refs: [D1, F6, F9]
+  prune: {apps: true}
+  changes:
+    - {kind: ResourceSet, name: tenants, new: {}}
+    - {kind: PersistentVolumeClaim, name: wrapped, from: Kustomization/apps, to: ResourceSet/tenants, old: {}, new: {}}
+    - {kind: ResourceSet, name: old, old: {}}
+    - {kind: PersistentVolumeClaim, name: unwrapped, from: ResourceSet/old, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/unwrapped (ResourceSet flux-system/old): moves to `Kustomization flux-system/apps`, but `ResourceSet flux-system/old` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/wrapped (Kustomization flux-system/apps): moves to `ResourceSet flux-system/tenants`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a ResourceSet deletes what it drops, even under a Kustomization that does not prune
+  refs: [D3, F9]
+  prune: {legacy: false}
+  changes:
+    - {kind: PersistentVolumeClaim, name: dropped, parent: Kustomization/legacy,
+       old: {metadata: {labels: {resourceset.fluxcd.controlplane.io/name: tenants, resourceset.fluxcd.controlplane.io/namespace: flux-system}}}}
+    - {kind: PersistentVolumeClaim, name: exported, parent: Kustomization/legacy,
+       old: {metadata: {labels: {kustomize.toolkit.fluxcd.io/name: legacy, resourceset.fluxcd.controlplane.io/name: elsewhere}}}}
+    - {kind: ResourceSet, name: left, parent: Kustomization/legacy, old: {}}
+    - {kind: PersistentVolumeClaim, name: left-data, parent: Kustomization/legacy,
+       old: {metadata: {labels: {resourceset.fluxcd.controlplane.io/name: left, resourceset.fluxcd.controlplane.io/namespace: flux-system}}}}
+  expect:
+    - 'not-pruned 2 objects (Kustomization flux-system/legacy): removed from git but left in the cluster, where nothing manages them any more'
+    - 'removed PersistentVolumeClaim apps/dropped (ResourceSet flux-system/tenants): deleted on merge: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a ResourceSet has its own force annotation
+  refs: [D3, F1, F9]
+  changes:
+    - {kind: Job, name: flux-operator, old: {spec: {template: {spec: {containers: [{image: f:1}]}}}},
+       new: {metadata: {annotations: {fluxcd.controlplane.io/force: enabled}, labels: {resourceset.fluxcd.controlplane.io/name: jobs, resourceset.fluxcd.controlplane.io/namespace: flux-system}},
+         spec: {template: {spec: {containers: [{image: f:2}]}}}}}
+    - {kind: Job, name: kustomize, old: {spec: {template: {spec: {containers: [{image: f:1}]}}}},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/force: enabled}, labels: {resourceset.fluxcd.controlplane.io/name: jobs, resourceset.fluxcd.controlplane.io/namespace: flux-system}},
+         spec: {template: {spec: {containers: [{image: f:2}]}}}}}
+  expect:
+    - 'immutable-field Job apps/flux-operator (ResourceSet flux-system/jobs): `spec.template` changed (Flux `force` enabled: recreated)'
+    - 'immutable-field Job apps/kustomize (ResourceSet flux-system/jobs): `spec.template` changed'
+
+- name: an old producer the new one does not unmark deletes the object in any order
+  refs: [F6, F9, H1, H5]
+  prune: {apps: true}
+  changes:
+    - {kind: PersistentVolumeClaim, name: ks-to-chart, old: {}}
+    - {kind: PersistentVolumeClaim, name: ks-to-chart, parent: HelmRelease/new, new: {}}
+    - {kind: PersistentVolumeClaim, name: chart-to-ks, parent: HelmRelease/old, old: {}}
+    - {kind: PersistentVolumeClaim, name: chart-to-ks, new: {}}
+    - {kind: PersistentVolumeClaim, name: chart-to-chart, parent: HelmRelease/new, from: HelmRelease/old, old: {}, new: {}}
+    - {kind: HelmRelease, name: new, new: {}}
+    - {kind: HelmRelease, name: renamed, old: {}}
+    - {kind: PersistentVolumeClaim, name: renamed, parent: HelmRelease/new, from: HelmRelease/renamed, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: skipped, parent: Kustomization/other, from: Kustomization/apps, old: {},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/ssa: IfNotPresent}}}}
+    - {kind: PersistentVolumeClaim, name: ignored, parent: Kustomization/other, from: Kustomization/apps, old: {},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/ssa: Ignore}}}}
+    - {kind: PersistentVolumeClaim, name: skipped-to-entry, parent: '', from: Kustomization/apps, to: '', old: {},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/reconcile: disabled}}}}
+    - {kind: PersistentVolumeClaim, name: set-to-set, from: ResourceSet/a, to: ResourceSet/b, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: skipped-by-set, from: ResourceSet/a, to: ResourceSet/b, old: {},
+       new: {metadata: {annotations: {fluxcd.controlplane.io/reconcile: disabled}}}}
+    - {kind: PersistentVolumeClaim, name: uninstalled-to-set, from: HelmRelease/renamed, to: ResourceSet/b, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: uninstalled-to-ks, parent: HelmRelease/renamed, old: {}}
+    - {kind: PersistentVolumeClaim, name: uninstalled-to-ks, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/chart-to-chart (HelmRelease flux-system/old): moves to `HelmRelease flux-system/new`, but `HelmRelease flux-system/old` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/chart-to-ks (HelmRelease flux-system/old): moves to `Kustomization flux-system/apps`, but `HelmRelease flux-system/old` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/ignored (Kustomization flux-system/apps): moves to `Kustomization flux-system/other`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/ks-to-chart (Kustomization flux-system/apps): moves to `HelmRelease flux-system/new`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/renamed (HelmRelease flux-system/renamed): moves to `HelmRelease flux-system/new`, deleted and recreated if `HelmRelease flux-system/renamed` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/set-to-set (ResourceSet flux-system/a): moves to `ResourceSet flux-system/b`, deleted and recreated if `ResourceSet flux-system/a` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/skipped (Kustomization flux-system/apps): moves to `Kustomization flux-system/other`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/skipped-by-set (ResourceSet flux-system/a): moves to `ResourceSet flux-system/b`, but `ResourceSet flux-system/a` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/uninstalled-to-set (HelmRelease flux-system/renamed): moves to `ResourceSet flux-system/b`, deleted and recreated if `HelmRelease flux-system/renamed` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/skipped-to-entry (Kustomization flux-system/apps): moves to `Kustomization applying the entry path`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/uninstalled-to-ks (HelmRelease flux-system/renamed): moves to `Kustomization flux-system/apps`, but `HelmRelease flux-system/renamed` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: a removed Kustomization that does not prune deletes nothing, whatever removes it
+  refs: [F5]
+  changes:
+    - {kind: Kustomization, name: self, parent: Kustomization/self, old: {spec: {prune: false}}}
+    - {kind: PersistentVolumeClaim, name: moved, parent: Kustomization/new, from: Kustomization/self, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: left, parent: Kustomization/self, old: {}}
+  expect:
+    - 'not-pruned 2 objects (Kustomization flux-system/self): removed from git but left in the cluster, where nothing manages them any more'
+
+- name: a HelmRelease renamed with the same Helm release uninstalls what the new one applied
+  refs: [H5]
+  prune: {apps: true}
+  changes:
+    - {kind: HelmRelease, name: db, old: {spec: {releaseName: pg}}}
+    - {kind: HelmRelease, name: postgres, new: {spec: {releaseName: pg}}}
+    - {kind: PersistentVolumeClaim, name: same-name, parent: HelmRelease/postgres, from: HelmRelease/db, old: {}, new: {}}
+    # The name and the namespace Helm derives from targetNamespace
+    - {kind: HelmRelease, name: web, old: {spec: {targetNamespace: apps}}}
+    - {kind: HelmRelease, name: apps-web, new: {spec: {releaseName: apps-web, targetNamespace: apps}}}
+    - {kind: PersistentVolumeClaim, name: derived-name, parent: HelmRelease/apps-web, from: HelmRelease/web, old: {}, new: {}}
+    - {kind: HelmRelease, name: a, old: {spec: {releaseName: x}}}
+    - {kind: HelmRelease, name: b, new: {spec: {releaseName: x, targetNamespace: apps}}}
+    - {kind: PersistentVolumeClaim, name: other-namespace, parent: HelmRelease/b, from: HelmRelease/a, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/derived-name (HelmRelease flux-system/web): moves to `HelmRelease flux-system/apps-web`, but `HelmRelease flux-system/web` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/other-namespace (HelmRelease flux-system/a): moves to `HelmRelease flux-system/b`, deleted and recreated if `HelmRelease flux-system/a` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/same-name (HelmRelease flux-system/db): moves to `HelmRelease flux-system/postgres`, but `HelmRelease flux-system/db` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: Helm never deletes a hook a chart drops
+  refs: [H4]
+  prune: {apps: true}
+  changes:
+    - {kind: PersistentVolumeClaim, name: hook, parent: HelmRelease/chart, old: {metadata: {annotations: {helm.sh/hook: 'pre-install,pre-upgrade'}}}}
+    - {kind: PersistentVolumeClaim, name: no-hook, old: {metadata: {annotations: {helm.sh/hook: pre-install}}}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/no-hook (Kustomization flux-system/apps): deleted on merge: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+
+- name: committing the Kustomization of the entry path moves nothing
+  refs: [D1, F8]
+  changes:
+    - {kind: Kustomization, name: flux-system, parent: Kustomization/flux-system, new: {spec: {prune: true, path: ./clusters/a/}}}
+    - {kind: Kustomization, name: apps, parent: Kustomization/flux-system, from: '', old: {spec: {prune: true}}, new: {spec: {prune: true}}}
+    - {kind: Namespace, name: team, parent: Kustomization/flux-system, from: '', old: {}, new: {}}
+    - {kind: Kustomization, name: other, parent: Kustomization/flux-system, new: {spec: {prune: true, path: ./other}}}
+    - {kind: PersistentVolumeClaim, name: data, parent: Kustomization/other, from: '', old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/data (Kustomization applying the entry path): moves to `Kustomization flux-system/other`, deleted and recreated if `Kustomization applying the entry path` reconciles first and prunes: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+  routine: false
+
+- name: dropping the Kustomization of the entry path from git can delete everything it applied
+  refs: [D1, F5]
+  changes:
+    - {kind: Kustomization, name: flux-system, parent: Kustomization/flux-system, old: {spec: {prune: true, path: ./clusters/a}}}
+    - {kind: Kustomization, name: apps, parent: '', from: Kustomization/flux-system, to: '', old: {spec: {prune: true}}, new: {spec: {prune: true}}}
+  expect:
+    - 'removed Kustomization flux-system/apps (Kustomization flux-system/flux-system): moves to `Kustomization applying the entry path`, deleted and recreated if `Kustomization flux-system/flux-system` reconciles first and prunes: deleting it deletes every object it applied'
+
+- name: a bootstrap git drops alone deletes what it applied, which the diff shows unchanged
+  refs: [D1, D2, F5]
+  changes:
+    - {kind: Kustomization, name: flux-system, parent: Kustomization/flux-system, old: {spec: {prune: true, path: ./clusters/a}}}
+    - {kind: GitRepository, name: flux-system, parent: Kustomization/flux-system, old: {apiVersion: source.toolkit.fluxcd.io/v1}}
+    # The objects of this one are listed: a source is all it applied
+    - {kind: Kustomization, name: repositories, parent: Kustomization/apps, old: {spec: {prune: true}}}
+    - {kind: GitRepository, name: charts, parent: Kustomization/repositories, old: {apiVersion: source.toolkit.fluxcd.io/v1}}
+  expect:
+    - 'removed Kustomization flux-system/flux-system (Kustomization flux-system/flux-system): deleted on merge if the Kustomization prunes, with every object it applied, and this diff lists none of them'

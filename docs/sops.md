@@ -27,11 +27,13 @@ matching the `sops-values-pattern` input (`*.y*ml`) that hold SOPS metadata.
 
 ## Secrets read by `valuesFrom` and `substituteFrom`
 
-Without the key, the encrypted keys of a Secret are dropped, silently: the render
-succeeds, but a `valuesFrom` that reads one is left out of the values, and a
-`postBuild.substituteFrom` variable that reads one is replaced by nothing, an empty or
-null value (or its `${VAR:=default}`). The diff then misses whatever those values drive. `flux-setup` gives placeholders to the `data`, `stringData` and `binaryData`
-of SOPS-encrypted Secrets and ConfigMaps too, without any dummy file to maintain:
+Without the key, the encrypted keys of a Secret are dropped: the render succeeds, with
+only an `[OmittedValues]` or `[UnresolvedSubstitution]` warning in the job log, but a
+`valuesFrom` that reads one is left out of the values, and a `postBuild.substituteFrom`
+variable that reads one is replaced by nothing, an empty or null value (or its
+`${VAR:=default}`). The diff then misses whatever those values drive. `flux-setup`
+gives placeholders to the `data`, `stringData` and `binaryData` of SOPS-encrypted Secrets
+and ConfigMaps too, without any dummy file to maintain:
 
 ```yaml
 stringData:                                   # what is rendered
@@ -65,6 +67,32 @@ The render then warns once per missing reference: a `valuesFrom` is left out of 
 values, a `substituteFrom` variable is left unsubstituted or empty. The setting is
 broad: with `Secret`, a Flux source whose credentials CI lacks is skipped too, so a real
 error can hide behind a warning. Leave it empty, the default, unless such objects exist.
+
+To keep that check, describe the objects instead, with dummy values: any other missing one
+still fails the render, and the values reach the diff. Commit them in a file outside the
+directories Flux applies:
+
+```yaml
+# .github/flate-supply.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cluster-vars
+  namespace: flux-system
+stringData:
+  DOMAIN: example.com
+```
+
+and name it in the `FLATE_SUPPLY` variable of the jobs that run `flux-diff` and
+`flux-images`, under `pr/`, where `flux-setup` checks the pull request out. Separate several
+files with a colon:
+
+```yaml
+jobs:
+  flux-diff:
+    env:
+      FLATE_SUPPLY: pr/.github/flate-supply.yaml
+```
 
 ## Limits
 

@@ -1,0 +1,14 @@
+---
+# A patched bootstrap, as documented by Flux to customise its controllers and its sync
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gotk-sync.yaml
+patches:
+  - target:
+      kind: Kustomization
+      name: flux-system
+    patch: |
+      - op: add
+        path: /spec/serviceAccountName
+        value: kustomize-controller

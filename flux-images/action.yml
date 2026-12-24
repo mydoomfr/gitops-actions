@@ -16,6 +16,9 @@ inputs:
       Comma-separated input kinds (Secret, ConfigMap, CustomResourceDefinition) flate may
       render without, with a warning, instead of failing, as in flux-diff. Empty to fail.
     default: ""
+  timeout:
+    description: Seconds the flate run may take. Cut short, it lists no image, and the notes say so.
+    default: "120"
 
 outputs:
   targets:
@@ -34,13 +37,17 @@ runs:
       env:
         CLUSTER_PATH: ${{ inputs.path }}
         ALLOW_MISSING_KINDS: ${{ inputs.allow-missing-kinds }}
+        RENDER_TIMEOUT: ${{ inputs.timeout }}
       run: |
         mkdir -p "$RUNNER_TEMP/flux-images"
-        unset FLATE_BASE # exported by the flate action, mutually exclusive with --path-orig
+        pr=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" pr "$CLUSTER_PATH" base)
+        base=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" base "$CLUSTER_PATH" pr)
         args=()
         if [[ -n $ALLOW_MISSING_KINDS ]]; then args+=(--allow-missing-kinds "$ALLOW_MISSING_KINDS"); fi
-        flate diff all "${args[@]}" --path "pr/$CLUSTER_PATH" --path-orig "base/$CLUSTER_PATH" -o json > "$RUNNER_TEMP/flux-images/all.json" ||
-          echo "partial=true" >> "$GITHUB_OUTPUT"
+        "$GITHUB_ACTION_PATH/../lib/flate.sh" "$RUNNER_TEMP/flux-images/all" diff all "${args[@]}" \
+          --path "$pr" --path-orig "$base" || echo "partial=true" >> "$GITHUB_OUTPUT"
+        # Leave the checkouts as they were for the next steps
+        for tree in pr base; do "$GITHUB_ACTION_PATH/../lib/flux-entry.sh" "$tree"; done
 
     - name: List changed images
       shell: bash

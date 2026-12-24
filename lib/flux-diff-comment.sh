@@ -6,18 +6,22 @@
 # removed) rather than diffed, and Secret values are never shown. comment-full.md keeps
 # every section plus the raw CRD diffs; comment.md replaces the sections overflowing
 # MAX_CHARS with a link. When nothing changed and flate rendered all, writes a noop file
-# and a short comment.md saying so, with the Kustomizations only counted.
+# and a short comment.md saying so, with the Kustomizations only counted. When there is
+# nothing to list but a render cut short or a warning, writes a note-only file.
 # KS_SCOPE: output of kustomization-scope.sh. KS_MODE picks the Kustomizations listed:
 # auto (remote,source,shared,edited), all, none, or a comma-separated list of those
-# reasons and direct. The others are only counted. LINT=false turns off the warnings of
+# reasons and direct. The others are only counted. An object that changes producer is listed
+# when either side is. LINT=false turns off the warnings of
 # flux-lint.jq, which read every change, listed or not. KS_PRUNE: output of
 # kustomization-prune.sh. REMOVAL_KINDS: kinds warned about when deleted, comma-separated.
 # A pull request that only bumps images and versions, all rendered, is labelled routine;
 # HR_SKIP_KINDS and SKIP_KINDS name the kinds left out of that comparison.
+# The .err file flate.sh leaves next to each <diff.json> tells the renders cut short and the
+# warnings the pull request adds, see flate-notes.sh.
 set -euo pipefail
 
 : "${HEAD_SHA:=}" "${RUN_URL:=}" "${PARTIAL:=}" "${MAX_CHARS:=60000}" "${MAX_FIELDS:=5}"
-: "${KS_SCOPE:=}" "${KS_MODE:=auto}" "${LINT:=true}" "${MAX_LINT:=20}" "${KS_PRUNE:=}"
+: "${KS_SCOPE:=}" "${KS_MODE:=auto}" "${LINT:=true}" "${MAX_LINT:=20}" "${KS_PRUNE:=}" "${MAX_ADDED:=10}"
 : "${REMOVAL_KINDS=StatefulSet,PersistentVolumeClaim,Namespace,CustomResourceDefinition,NetworkPolicy}"
 : "${HR_SKIP_KINDS=Secret,CustomResourceDefinition}" "${SKIP_KINDS=Secret}"
 lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -45,11 +49,11 @@ case $KS_MODE in
     ;;
 esac
 
-# A file is empty when flate short-circuits identical trees, an array for multi-cluster repos
-# Each change keeps its cluster, "" for a single-cluster output
-jq -s 'map(if type == "array" then .[] else . end)
-  | {changes: map((.cluster // "") as $c | .changes // [] | .[] | . + {cluster: $c}),
-     suppressed: map(.suppressed // [] | .[])}' "$@" > "$work/raw.json"
+jq -s -L "$lib" 'include "flate-diff"; flate_diff' "$@" > "$work/raw.json"
+
+# An incomplete render, or a warning the pull request adds, is neither unchanged nor routine
+"$lib/flate-notes.sh" "$@" > "$work/notes.json"
+quiet=$(jq '.incomplete + .added == []' "$work/notes.json")
 
 # Before the Kustomizations are filtered: a risk hides in a change the pull request diff shows too
 jq --slurpfile ks <(if [[ -n $KS_PRUNE ]]; then cat "$KS_PRUNE"; else echo '[]'; fi) --arg kinds "$REMOVAL_KINDS" \
@@ -58,7 +62,7 @@ jq --slurpfile ks <(if [[ -n $KS_PRUNE ]]; then cat "$KS_PRUNE"; else echo '[]';
 # Routine only when every producer rendered, Kustomizations included
 # with the kinds of producer it covers, to name only their skipped kinds
 routine='{"routine": false}'
-if [[ -z $PARTIAL && $KS_MODE != none ]]; then
+if [[ -z $PARTIAL && $quiet == true && $KS_MODE != none ]]; then
   # The lint must never cost the diff comment: on an error, no label
   routine=$(jq -c -L "$lib" 'include "flux-lint"; {routine: (.suppressed == [] and routine),
     producers: [.changes[].parent.kind] | unique}' "$work/lint-input.json") || routine='{"routine": false}'
@@ -75,11 +79,17 @@ else
 fi
 
 jq --slurpfile scope <(if [[ -n $KS_SCOPE ]]; then cat "$KS_SCOPE"; else echo '{}'; fi) --arg reasons "$reasons" '
-  def key: "\(.namespace // "")/\(.name)";
-  def why: $scope[0][.parent | key].why // "";
+  # As kustomization-scope.sh names them
+  def key($cluster): (if $cluster != "" then "\($cluster) " else "" end) + "\(.namespace // "")/\(.name)";
+  def why($cluster): $scope[0][key($cluster)].why // "";
   # A Kustomization the scope does not know stays listed
-  def listed: .parent.kind != "Kustomization" or ($reasons != "none"
-    and ($reasons == "all" or why == "" or (why | IN($reasons | split(",")[]))));
+  def picked($cluster): .kind != "Kustomization" or $reasons == "all"
+    or (why($cluster) | . == "" or IN($reasons | split(",")[]));
+  def former: .producerChange.from | objects | select((.kind // "") != "");
+  # An object that leaves a listed Kustomization is listed under its new one, whatever its
+  # reason: the pull request diff does not show that the first stops rendering it
+  def listed: .cluster as $c | (.parent.kind != "Kustomization" or $reasons != "none")
+    and ((.parent | picked($c)) or any(former; picked($c)));
   # Secret values never reach the comment: each key only says whether it changed
   def mask:
     (.old // {}) as $o
@@ -96,10 +106,13 @@ jq --slurpfile scope <(if [[ -n $KS_SCOPE ]]; then cat "$KS_SCOPE"; else echo '{
         and ("\(.kind)/\(.namespace)/\(.name)" | IN($values[]))) | not)
       | if .kind == "Secret" then mask else . end)
   # Kustomizations not listed are only counted: those the pull request diff shows, and the others
-  | ([.changes[] | select(listed | not) | {key: (.parent | key), why: why}] | unique) as $left
+  | ([.changes[] | select(listed | not) | .cluster as $c | (.parent, former) | select(.kind == "Kustomization") | {key: key($c), why: why($c)}] | unique) as $left
   | .shown = ($left | map(select(.why == "direct")) | length)
   | .skipped = ($left | map(select(.why != "direct")) | length)
-  | .changes |= map(select(listed) | .why = ($scope[0][.parent | key] // {why: "", source: ""}))' "$work/raw.json" > "$work/diff.json"
+  | {why: "", source: ""} as $unknown
+  | .changes |= map(select(listed) | .cluster as $c
+      | .why = ($scope[0][.parent | key($c)] // $unknown)
+      | .former_why = ([former | $scope[0][key($c)]][0] // $unknown))' "$work/raw.json" > "$work/diff.json"
 
 # Counts the Kustomizations left out: <count> <what>
 left() {
@@ -109,10 +122,27 @@ left() {
 }
 shown=$(jq .shown "$work/diff.json") skipped=$(jq .skipped "$work/diff.json")
 
+# Warnings of flate the pull request adds, such as a value the chart does not read
+added=$(jq -r --arg lint "$LINT" --argjson max "$MAX_ADDED" --arg run "$RUN_URL" '
+  .added | if . == [] or $lint == "false" then empty else
+    "> [!NOTE]",
+    "> **Warnings seen only on the pull request side**, as flate words them:",
+    ">",
+    (.[:$max][] | "> - \(.)"),
+    (if length > $max then "> - _\(length - $max) more in the [run logs](\($run))_" else empty end),
+    ""
+  end' "$work/notes.json")
+
 # Nothing to review: say so, so that a quiet pull request does not look like a skipped run
+nothing=
 if [[ $(jq '.changes + .suppressed | length' "$work/diff.json") == 0 && -z $PARTIAL
   && $(jq length "$work/lint.json") == 0 ]]; then
-  echo noop > noop
+  nothing=true
+  if [[ $quiet == false ]]; then echo note-only > note-only; fi
+fi
+if [[ -n $nothing && $(jq '.incomplete | length' "$work/notes.json") == 0 ]]; then
+  # A warning is worth a comment even with comment-when-unchanged: false
+  if [[ -z $added ]]; then echo noop > noop; fi
   if (( shown + skipped == 0 )); then
     status="✅ The rendered HelmReleases and Kustomizations are unchanged."
   elif (( skipped == 0 )); then
@@ -121,8 +151,11 @@ if [[ $(jq '.changes + .suppressed | length' "$work/diff.json") == 0 && -z $PART
     # Kustomizations the input leaves out did change: only the listed ones did not
     status="✅ No rendered change to list."
   fi
-  printf '### Rendered Flux diff (%s)\n\n%s%s\n\n' "${HEAD_SHA::7}" "$status" \
-    "${RUN_URL:+ See the [run]($RUN_URL).}" | tee comment-full.md > comment.md
+  {
+    printf '### Rendered Flux diff (%s)\n\n' "${HEAD_SHA::7}"
+    if [[ -n $added ]]; then printf '%s\n\n' "$added"; fi
+    printf '%s%s\n\n' "$status" "${RUN_URL:+ See the [run]($RUN_URL).}"
+  } | tee comment-full.md > comment.md
   left "$shown" "changed exactly as the pull request diff shows"
   left "$skipped" "changed, left out by the \`kustomizations\` input"
   exit 0
@@ -184,18 +217,33 @@ jq --argjson maxfields "$MAX_FIELDS" '
              (if .s.other then "descriptions or validations" else empty end)]
          | if . == [] then "—" else join("<br>") end end) as $fields
     | "| `\(.name)` | \($versions) | \($fields) |";
-  .changes | group_by([.parent.kind, .parent.namespace, .parent.name]) | map({
-      kind: .[0].parent.kind,
-      id: (.[0].parent | id),
+  def producer: "\(.kind) \(id)";
+  def moved_from: .producerChange.from | select((.kind // "") != "");
+  # flate 0.8.1+ prints an object that changes producer once, under the new one: the old
+  # one gets an entry too, after its own changes, which give the group its path and reason
+  .changes | . + [.[] | .producerChange.to as $to | .former_why as $why | .cluster as $cluster | moved_from
+      | {parent: (.path = (.path // "" | if . != "" then . else $why.path // "" end)), $cluster, status: "moved",
+         to: ($to | if (.kind // "") != "" then producer else "" end), $why}]
+  # The entry path of the cluster is a producer without kind nor name
+  | group_by([.parent.kind // "", .cluster, .parent.namespace, .parent.name]) | map({
+      kind: (.[0].parent.kind // "" | if . != "" then . else "Entry path" end),
+      id: (.[0].cluster as $cluster | .[0].parent
+        | if (.kind // "") != "" then id + (if $cluster != "" then " (\($cluster))" else "" end)
+          elif (.path // "") != "" then .path else "." end),
       path: (.[0].parent.path // ""),
       why: .[0].why,
+      moved_in: map(select(.status == "changed") | moved_from) | length,
+      moved_out: map(select(.status == "moved").to) | group_by(.) | map({to: .[0], count: length}),
       added: map(select(.status == "added")) | length,
       changed: map(select(.status == "changed")) | length,
       removed: map(select(.status == "removed")) | length,
       charts: (if .[0].parent.kind == "HelmRelease" then charts(.[0].parent.name) else [] end),
       crds: [.[] | select(.kind == "CustomResourceDefinition") | {name, status, s: crd(.old; .new)} | . + {row: crdrow}],
-      changes: map({label: "\(.kind) \(id)", crd: (.kind == "CustomResourceDefinition"), old, new})
+      changes: map(select(.status != "moved")
+        | {label: ("\(.kind) \(id)" + ([moved_from | " (moved from \(producer))"] | add // "")),
+           crd: (.kind == "CustomResourceDefinition"), old, new})
     })
+  | map(.moves_out = ([.moved_out[].count] | add // 0))
   | sort_by(.kind != "HelmRelease", .kind, .id)' "$work/diff.json" > "$work/groups.json"
 
 # Wraps the given diff files in one fenced block, nothing when all are empty
@@ -208,9 +256,12 @@ for ((g = 0; g < ngroups; g++)); do
   jq -r --argjson g "$g" '.[$g] |
     "<details><summary><code>\(.id)</code>: "
     + ([(if .added > 0 then "\(.added) added" else empty end),
-        (if .changed > 0 then "\(.changed) changed" else empty end),
-        (if .removed > 0 then "\(.removed) removed" else empty end)] | join(", "))
+        (if .changed > 0 then "\(.changed) changed" + (if .moved_in > 0 then " (\(.moved_in) moved in)" else "" end) else empty end),
+        (if .removed > 0 then "\(.removed) removed" else empty end),
+        (if .moves_out > 0 then "\(.moves_out) moved out" else empty end)] | join(", "))
     + "</summary>\n",
+    (.moved_out | if . == [] then empty else
+      (.[] | "- \(.count) object\(if .count > 1 then "s" else "" end) moved to \(if .to != "" then "`\(.to)`" else "the entry path of the cluster" end)"), "" end),
     (if .crds != [] then
       "| CustomResourceDefinition | Versions | Fields added / removed |", "|---|---|---|",
       (.crds[] | .row),
@@ -234,7 +285,10 @@ for ((g = 0; g < ngroups; g++)); do
     done
     # Raw CRD diffs only go to the run summary: the comment shows their summary
     if [[ $crd == true ]]; then out=$work/crd-$g.md; else out=$work/diff-$g.md; fi
-    diff -u --label "$label" --label "$label" "$work/old.yaml" "$work/new.yaml" >> "$out" || true
+    # A move can leave both sides equal: say so rather than show nothing
+    if diff -u --label "$label" --label "$label" "$work/old.yaml" "$work/new.yaml" >> "$out"; then
+      printf '=== %s: same manifest\n' "$label" >> "$out"
+    fi
   done
   { cat "$work/head-$g.md"; fence "$work/diff-$g.md"; printf '</details>\n\n'; } > "$work/section-$g.md"
   { cat "$work/head-$g.md"; fence "$work/diff-$g.md" "$work/crd-$g.md"; printf '</details>\n\n'; } > "$work/full-$g.md"
@@ -242,23 +296,25 @@ done
 
 # Before this input, the docs set FLATE_SKIP_KINDS on the job, which flux-diff still honors
 if [[ -n ${FLATE_SKIP_KINDS:-} && $HR_SKIP_KINDS == Secret,CustomResourceDefinition ]]; then HR_SKIP_KINDS=$FLATE_SKIP_KINDS; fi
-jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
+jq -r -L "$lib" --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
   --slurpfile lint "$work/lint.json" --argjson maxlint "$MAX_LINT" --argjson routine "$routine" \
+  --slurpfile notes "$work/notes.json" --arg added "$added" \
   --arg hrskip "$HR_SKIP_KINDS" --arg ksskip "$SKIP_KINDS" '
+  include "flate-diff";
   def esc: gsub("\\|"; "\\|") | gsub("\n"; " ");
   def side: {orig: "base", current: "PR", both: "both"}[.] // .;
   def id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
   def why: {
     "immutable-field": "the API server refuses to update these fields in place, so the reconciliation fails until the object is deleted and recreated, which Flux does when `force` is enabled",
     "pvc-shrink": "the API server refuses to lower the storage request of a PersistentVolumeClaim, so the reconciliation fails; Flux `force` would recreate the claim, which can delete its data",
-    "removed": "Flux deletes what a HelmRelease or a pruning Kustomization no longer renders, even an object moving to another one when the old one reconciles first, and deleting these objects takes more with them",
+    "removed": "Flux deletes what a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders, even an object another one now renders when the old one deletes it first, and deleting these objects takes more with them",
     "not-pruned": "a Kustomization that does not prune, or removed with `deletionPolicy: Orphan`, leaves in the cluster what it no longer renders, and the pull request diff reads as if it were deleted",
     "privileged": "a privileged container gets every capability and the devices of the node, as root on it",
     "replicas-zero": "a workload with no replica runs no pod, a one-line change in the diff",
     "rbac-widened": "a ClusterRoleBinding grants its role in every namespace"
   }[.] // "";
   def kinds: [splits("[,\\s]+") | select(. != "") | "`\(.)`"] | join(", ");
-  $lint[0] as $lint
+  $lint[0] as $lint | $notes[0].incomplete as $incomplete
   | "### Rendered Flux diff (\($sha))", "",
   (if $lint != [] then
     "> [!CAUTION]",
@@ -279,26 +335,33 @@ jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
         | if . != [] then " Not compared: \(join(", "))." else "" end),
     ""
   else empty end),
-  (if $partial != "" or .suppressed != [] then
+  (if $partial != "" or .suppressed != [] or $incomplete != [] then
     "> [!WARNING]",
-    "> Some HelmReleases or Kustomizations failed to render and their objects are left out of the diff, see the [run logs](\($run)).",
+    # A run cut short is partial too: its own sentence says more
+    (if .suppressed != [] or $incomplete == [] then
+      "> Some HelmReleases or Kustomizations failed to render and their objects are left out of the diff, see the [run logs](\($run))."
+    else "> The render is incomplete, see the [run logs](\($run))." end),
+    (if $incomplete != [] then ">", ($incomplete[] | "> - \(.)") else empty end),
     "",
     (if .suppressed != [] then
       "| Producer | Side | Objects | Reason |", "|---|---|---|---|",
-      (.suppressed[] | "| `\(.parent | id)` | \(.side | side) | \(.count) | \(.reason | esc) |"),
+      (.suppressed[] | "| `\(.parent | id)\(if .cluster != "" then " (\(.cluster))" else "" end)` | \(.side | side) | \(.count) | \(.reason // "" | code_span | esc) |"),
       ""
     else empty end)
-  else empty end)' "$work/diff.json" > "$work/header.md"
+  else empty end),
+  (if $added != "" then $added, "" else empty end)' "$work/diff.json" > "$work/header.md"
 
 # Summary table of a kind of producer, written before that kind's first section
 table() { # <kind>
   jq -r --arg kind "$1" '
     def cell: if . == 0 then "" else tostring end;
+    def changed: (.changed | cell) + (if .moved_in > 0 then " (\(.moved_in) moved in)" else "" end);
+    def removed: [(.removed | cell | select(. != "")), (.moves_out | select(. > 0) | "\(.) moved out")] | join(", ");
     map(select(.kind == $kind)) |
     if $kind == "HelmRelease" then
       "#### HelmReleases", "",
       "| HelmRelease | Chart | Added | Changed | Removed |", "|---|---|--:|--:|--:|",
-      (.[] | "| `\(.id)` | \(if .charts == [] then "—" else .charts[:3] + (if (.charts | length) > 3 then ["+\((.charts | length) - 3) more"] else [] end) | join("<br>") end) | \(.added | cell) | \(.changed | cell) | \(.removed | cell) |")
+      (.[] | "| `\(.id)` | \(if .charts == [] then "—" else .charts[:3] + (if (.charts | length) > 3 then ["+\((.charts | length) - 3) more"] else [] end) | join("<br>") end) | \(.added | cell) | \(changed) | \(removed) |")
     else
       # Long URLs keep their host and last three segments, the version usually among them
       def short: if test("://") then capture("^[a-z+]+://(?<host>[^/]+)/(?<path>.*)$") // {host: ., path: ""}
@@ -307,7 +370,7 @@ table() { # <kind>
         indirect: "shared base or variable", edited: "kustomization edited", direct: "edited here"}[.why] // "—";
       "#### \($kind)s", "",
       "| \($kind) | Why | Path | Added | Changed | Removed |", "|---|---|---|--:|--:|--:|",
-      (.[] | "| `\(.id)` | \(.why | why) | \(if .path != "" then "`\(.path)`" else "—" end) | \(.added | cell) | \(.changed | cell) | \(.removed | cell) |")
+      (.[] | "| `\(.id)` | \(.why | why) | \(if .path != "" then "`\(.path)`" else "—" end) | \(.added | cell) | \(changed) | \(removed) |")
     end, ""' "$work/groups.json"
 }
 
