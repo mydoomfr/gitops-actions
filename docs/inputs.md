@@ -14,7 +14,7 @@ Every input of every action, with its default. Back to the [README](../README.md
 
 | Input | Default | Description |
 |---|---|---|
-| `path` | required | Cluster directory holding the Flux bootstrap objects |
+| `path` | required | Cluster directory, the `--path` given to `flux bootstrap`: the one holding `flux-system/`, see [Flux diff](flux-diff.md#the-cluster-path) |
 | `marker` | `helm-diff` | Tag of the comment, kept from the former name so that existing comments keep updating |
 | `kustomizations` | `auto` | Kustomizations to list: `auto` (`remote,source,shared,edited`), `all`, `none`, or a list of those reasons and `direct` (changes the git diff shows), see [Flux diff](flux-diff.md#what-the-git-diff-hides-in-kustomizations) |
 | `kustomization-skip-kinds` | `Secret` | Comma-separated kinds left out of the Kustomization diff |
@@ -30,7 +30,7 @@ Every input of every action, with its default. Back to the [README](../README.md
 
 | Input | Default | Description |
 |---|---|---|
-| `path` | required | Cluster directory holding the Flux bootstrap objects |
+| `path` | required | Cluster directory, the `--path` given to `flux bootstrap`: the one holding `flux-system/`, see [Flux diff](flux-diff.md#the-cluster-path) |
 | `max-images` | `20` | Images listed at most, the others are counted in the notes |
 | `allow-missing-kinds` | empty | Comma-separated kinds (`Secret`, `ConfigMap`, `CustomResourceDefinition`) the render may do without, with a warning, see [Objects that only exist in the cluster](sops.md#objects-that-only-exist-in-the-cluster) |
 

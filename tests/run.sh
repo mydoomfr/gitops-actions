@@ -392,6 +392,69 @@ check "names the entry path of the cluster" bash -c \
 rm "$work/bin/flate"
 unset FLATE_LOG
 
+echo "# Flux entry"
+mkdir "$work/entry" && cd "$work/entry"
+bootstrap() { # <folder> <spec.path>: what flux bootstrap writes
+  mkdir -p "$1"
+  printf 'resources: [gotk-components.yaml, gotk-sync.yaml]\n' > "$1/kustomization.yaml"
+  printf '%s\n' 'kind: GitRepository' 'metadata: {name: flux-system}' '---' \
+    'kind: Kustomization' 'metadata: {name: flux-system}' "spec: {path: \"$2\"}" > "$1/gotk-sync.yaml"
+}
+entry() { "$lib/flux-entry.sh" pr "$1"; }
+n=0
+for path in ./clusters/a clusters/a/ /clusters/a ./clusters/a/apps ./clusters ./ . ""; do
+  n=$((n + 1))
+  bootstrap "$n/clusters/a/flux-system" "$path"
+  check "enters the bootstrap folder whose sync path is '$path'" \
+    test "$("$lib/flux-entry.sh" "$n" clusters/a)" = "$n/clusters/a/flux-system"
+done
+for path in ./clusters/b ./clusters/ab ./clusters/a/flux-system; do
+  n=$((n + 1))
+  bootstrap "$n/clusters/a/flux-system" "$path"
+  check "keeps the cluster path when the sync applies $path" test "$("$lib/flux-entry.sh" "$n" clusters/a)" = "$n/clusters/a"
+done
+bootstrap pr/clusters/a/flux-system ./clusters/a
+check "reads the cluster path however it is written" \
+  test "$(entry ./clusters/a/) $(entry clusters/a)" = "pr/clusters/a/flux-system pr/clusters/a/flux-system"
+check "keeps the bootstrap folder given as the path" test "$(entry clusters/a/flux-system)" = pr/clusters/a/flux-system
+check "keeps a directory of several clusters" test "$(entry clusters)" = pr/clusters
+check "keeps a path without a bootstrap" test "$(entry clusters/none)" = pr/clusters/none
+bootstrap pr/clusters/ns/gitops ./clusters/ns
+check "enters the folder of another bootstrap namespace" test "$(entry clusters/ns)" = pr/clusters/ns/gitops
+bootstrap pr/clusters/unlisted/flux-system ./clusters/unlisted
+printf 'resources: [gotk-components.yaml]\n' > pr/clusters/unlisted/flux-system/kustomization.yaml
+check "keeps the cluster path when the bootstrap folder leaves its sync out" test "$(entry clusters/unlisted)" = pr/clusters/unlisted
+bootstrap pr/clusters/plain/flux-system ./clusters/plain
+rm pr/clusters/plain/flux-system/kustomization.yaml
+check "enters a bootstrap folder without a kustomization.yaml" test "$(entry clusters/plain)" = pr/clusters/plain/flux-system
+bootstrap pr/flux-system ./
+check "enters the bootstrap folder of a cluster at the root" test "$(entry .)" = pr/flux-system
+# The render steps with a fake flate, on a pull request that adds the bootstrap
+bootstrap pr/clusters/e2e/flux-system ./clusters/e2e
+mkdir -p base/clusters/e2e "$work/flate"
+cat > "$work/flate/flate" << 'EOS'
+#!/usr/bin/env bash
+line="$1 $2"
+while (( $# )); do
+  case $1 in --path | --path-orig) line+=" $2" ;; esac
+  shift
+done
+echo "$line" >> "$FLATE_LOG"
+echo '{"changes": [{"status": "removed", "parent": {"kind": "Kustomization", "name": "a", "path": "a"}}]}'
+EOS
+chmod +x "$work/flate/flate"
+for action in flux-diff flux-images; do
+  PATH=$work/flate:$PATH FLATE_LOG=$PWD/$action.log "$root/tests/e2e/render.sh" "$action" "$PWD/out" > /dev/null
+done
+check "flux-diff hands flate the entry of each tree" diff flux-diff.log - << 'EOS'
+diff hr pr/clusters/e2e/flux-system base/clusters/e2e
+diff ks pr/clusters/e2e/flux-system base/clusters/e2e
+get ks pr/clusters/e2e/flux-system
+EOS
+check "flux-images hands flate the entry of each tree" diff flux-images.log - << 'EOS'
+diff all pr/clusters/e2e/flux-system base/clusters/e2e
+EOS
+
 echo "# Kustomization scope"
 mkdir "$work/scope" && cd "$work/scope"
 git init -q -b main pr

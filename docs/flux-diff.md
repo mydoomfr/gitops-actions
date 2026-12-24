@@ -19,6 +19,14 @@ Labels and annotations that change with every chart version (`helm.sh/chart`,
 `Secret` and `CustomResourceDefinition` objects are left out by default (the
 `helmrelease-skip-kinds` input), see [Charts using CRDs](#charts-using-crds).
 
+## The cluster path
+
+`path` is the directory given to `flux bootstrap --path`, the one holding `flux-system/`.
+The render starts where Flux does: at the `Kustomization` of `flux-system/gotk-sync.yaml`,
+with the patches of the `kustomization.yaml` next to it, then everything it applies. The
+whole directory is read instead when it holds no such file, for example with a
+`FluxInstance`, or when that `Kustomization` applies another directory of the repository.
+
 ## What the git diff hides in Kustomizations
 
 The pull request diff already shows a manifest edited in place, so the Kustomization

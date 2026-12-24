@@ -37,10 +37,11 @@ runs:
       run: |
         mkdir -p "$RUNNER_TEMP/flux-images"
         unset FLATE_BASE # exported by the flate action, mutually exclusive with --path-orig
-        entry=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" "$CLUSTER_PATH")
+        pr=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" pr "$CLUSTER_PATH")
+        base=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" base "$CLUSTER_PATH")
         args=()
         if [[ -n $ALLOW_MISSING_KINDS ]]; then args+=(--allow-missing-kinds "$ALLOW_MISSING_KINDS"); fi
-        flate diff all "${args[@]}" --path "pr/$entry" --path-orig "base/$entry" -o json > "$RUNNER_TEMP/flux-images/all.json" ||
+        flate diff all "${args[@]}" --path "$pr" --path-orig "$base" -o json > "$RUNNER_TEMP/flux-images/all.json" ||
           echo "partial=true" >> "$GITHUB_OUTPUT"
 
     - name: List changed images
