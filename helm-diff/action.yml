@@ -79,6 +79,7 @@ runs:
         mkdir -p "$dir"
         : > "$dir/ks.json"
         unset FLATE_BASE # exported by the flate action, mutually exclusive with --path-orig
+        entry=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" "$CLUSTER_PATH")
         args=()
         if [[ -n $ALLOW_MISSING_KINDS ]]; then args+=(--allow-missing-kinds "$ALLOW_MISSING_KINDS"); fi
         # Render failures still print the other changes, with the failed producers under .suppressed
@@ -87,11 +88,11 @@ runs:
         if [[ -z ${FLATE_SKIP_KINDS:-} || $HR_SKIP_KINDS != Secret,CustomResourceDefinition ]]; then
           hr_args+=(--skip-kinds "$HR_SKIP_KINDS")
         fi
-        flate diff hr ${hr_args[@]+"${hr_args[@]}"} --path "pr/$CLUSTER_PATH" --path-orig "base/$CLUSTER_PATH" -o json > "$dir/hr.json" ||
+        flate diff hr ${hr_args[@]+"${hr_args[@]}"} --path "pr/$entry" --path-orig "base/$entry" -o json > "$dir/hr.json" ||
           echo "partial=true" >> "$GITHUB_OUTPUT"
         # A separate run, not `diff all`: a Kustomization failure stays a warning, --skip-kinds spares HelmReleases
         if [[ $KUSTOMIZATIONS != none ]]; then
-          if ! flate diff ks "${args[@]}" --skip-kinds "$SKIP_KINDS" --path "pr/$CLUSTER_PATH" --path-orig "base/$CLUSTER_PATH" \
+          if ! flate diff ks "${args[@]}" --skip-kinds "$SKIP_KINDS" --path "pr/$entry" --path-orig "base/$entry" \
             -o json > "$dir/ks.json"; then
             # Only a warning: a Kustomization flate cannot render must not fail the HelmRelease check
             echo "::warning::flate could not render every Kustomization, see the comment and the logs above"
@@ -99,7 +100,7 @@ runs:
           fi
           "$GITHUB_ACTION_PATH/../lib/kustomization-scope.sh" "$dir/ks.json" "$PWD/pr" "$PWD/base" "$CLUSTER_PATH" > "$dir/scope.json"
           # The prune setting of the Kustomizations removing an object, for the lint
-          "$GITHUB_ACTION_PATH/../lib/kustomization-prune.sh" "$dir/ks.json" "pr/$CLUSTER_PATH" ${args[@]+"${args[@]}"} \
+          "$GITHUB_ACTION_PATH/../lib/kustomization-prune.sh" "$dir/ks.json" "pr/$entry" ${args[@]+"${args[@]}"} \
             > "$dir/kustomizations.json"
         fi
 
