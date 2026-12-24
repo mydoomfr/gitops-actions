@@ -8,8 +8,9 @@ binaries. CI also runs `shellcheck --severity=warning` on them.
 The `e2e` workflow renders a fixture Flux change (`tests/e2e/fixtures`) with the
 [flate](https://github.com/home-operations/flate) version pinned in `flux-setup`, and
 checks the images, HelmReleases and Kustomization objects (a CRD among them) it must
-find against `tests/e2e/expected`. It runs on every pull request that touches the Flux
-actions, so a flate bump that changes the renders fails its Renovate pull request.
+find against `tests/e2e/expected`. `tests/e2e/check.sh` runs the render step of the actions
+as written in their `action.yml`. The workflow runs on every pull request that touches the
+Flux actions, so a flate bump that changes the renders fails its Renovate pull request.
 
 ## Layout
 
