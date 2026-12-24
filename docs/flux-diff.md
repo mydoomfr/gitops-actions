@@ -155,6 +155,7 @@ object is deleted only if the Kustomization prunes. Not flagged:
   `fluxcd.controlplane.io/prune: disabled`, already set on the object in the cluster:
   Flux reads it there, so adding it in the commit that removes the object does not
   protect it;
+- a Helm hook a chart drops: Helm leaves it in the cluster;
 - a custom resource reusing one of the default kinds, such as an OpenKruise StatefulSet;
 - a CRD a chart drops, with the default `helmrelease-skip-kinds`, which leaves CRDs out
   of the HelmRelease diff.

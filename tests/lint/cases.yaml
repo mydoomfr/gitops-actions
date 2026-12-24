@@ -940,3 +940,12 @@
     - {kind: PersistentVolumeClaim, name: left, parent: Kustomization/self, old: {}}
   expect:
     - 'not-pruned 2 objects (Kustomization flux-system/self): removed from git but left in the cluster, where nothing manages them any more'
+
+- name: Helm never deletes a hook a chart drops
+  refs: [H4]
+  prune: {apps: true}
+  changes:
+    - {kind: PersistentVolumeClaim, name: hook, parent: HelmRelease/chart, old: {metadata: {annotations: {helm.sh/hook: 'pre-install,pre-upgrade'}}}}
+    - {kind: PersistentVolumeClaim, name: no-hook, old: {metadata: {annotations: {helm.sh/hook: pre-install}}}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/no-hook (Kustomization flux-system/apps): deleted on merge: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'

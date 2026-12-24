@@ -164,7 +164,8 @@ def fate($idx; $seen):
   | $idx[.parent.kind // ""][$k] as $obj
   | if .parent.kind + $k | IN($seen[]) then ""
     # Settings read on the object in the cluster, not on the manifest that removes it (F3, F9, H2)
-    elif (if .parent.kind == "HelmRelease" then $a["helm.sh/resource-policy"] == "keep"
+    # nor a Helm hook, which is not part of the release (H4)
+    elif (if .parent.kind == "HelmRelease" then $a["helm.sh/resource-policy"] == "keep" or $a["helm.sh/hook"] != null
         elif .parent.kind == "ResourceSet" then flux_set([.old]; "fluxcd.controlplane.io/prune"; "disabled")
         else flux_set([.old]; "kustomize.toolkit.fluxcd.io/prune"; "disabled")
           or flux_set([.old]; "kustomize.toolkit.fluxcd.io/reconcile"; "disabled")
