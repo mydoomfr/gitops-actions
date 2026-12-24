@@ -3,14 +3,15 @@
 # Prints the Kustomizations of the pull request tree with their prune setting, read with
 # `flate get ks`: [{cluster, namespace, name, prune}]. flux-lint.jq tells with it a removal
 # Flux deletes from one it leaves in the cluster. The listing renders the Kustomizations
-# again, so it only runs when one of <ks.json> removes an object; [] otherwise, or when
-# flate fails.
+# again, so it only runs when one of <ks.json> removes an object, or loses it to another
+# producer (producerChange, flate 0.8.1+); [] otherwise, or when flate fails.
 set -euo pipefail
 
 ks=$1 path=$2
 shift 2
 if ! jq -se 'any(.[] | if type == "array" then .[] else . end | .changes // [] | .[];
-    .status == "removed" and .parent.kind == "Kustomization")' "$ks" > /dev/null 2>&1; then
+    (.status == "removed" and .parent.kind == "Kustomization")
+    or .producerChange.from.kind == "Kustomization")' "$ks" > /dev/null 2>&1; then
   echo '[]'
   exit 0
 fi

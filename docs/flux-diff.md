@@ -130,8 +130,11 @@ warnings:
     removal-kinds: StatefulSet,PersistentVolumeClaim,Namespace,Certificate
 ```
 
+An object that moves is diffed once, under its new producer, `(moved from …)` in the
+diff header; the row of the old one says how many objects moved out.
+
 The `prune` setting of each Kustomization is read with an extra `flate get ks`, only
-when a Kustomization removes an object; for a Kustomization it cannot list, the warning
+when a Kustomization removes an object or loses it to another producer; for a Kustomization it cannot list, the warning
 says the object is deleted only if the Kustomization prunes. Not flagged:
 
 - an object kept by `kustomize.toolkit.fluxcd.io/prune: disabled`, `reconcile: disabled`,
@@ -147,6 +150,10 @@ depends on whether its own producer deletes it. Deleted, a Kustomization collect
 by its `deletionPolicy` and `prune`, and a HelmRelease uninstalls them. Left in the
 cluster, it keeps them, and nothing is flagged. With `kustomizations: none`, a removed
 HelmRelease is not in the diff, and its objects are reported as deleted.
+
+flate can list a removed Kustomization without its objects, for example when its file only
+moves out of the cluster path, or to another cluster of the repository. The Kustomization
+itself is then flagged `removed`, when deleting it deletes what it applied.
 
 ## Risks the pull request adds
 

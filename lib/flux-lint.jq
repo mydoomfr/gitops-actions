@@ -5,7 +5,8 @@
 
 def lint_id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
 # The producer of a change, with its cluster when flate reports one
-def lint_parent: "\(.parent.kind) \(.parent | lint_id)\(if (.cluster // "") | IN("", ".") | not then " (\(.cluster))" else "" end)";
+def cluster_suffix: if (.cluster // "") | IN("", ".") | not then " (\(.cluster))" else "" end;
+def lint_parent: "\(.parent.kind) \(.parent | lint_id)\(cluster_suffix)";
 
 # API group of a change, "" for the core group: a custom resource may reuse a core kind
 def lint_group: [.apiVersion, .new.apiVersion, .old.apiVersion | strings | select(. != "")][0] // ""
@@ -134,22 +135,39 @@ def lint_index($ctx):
     ({}; . + {(lint_key($c.cluster; $c.namespace; $c.name)): $c});
   {ks: objects("Kustomization"; "kustomize.toolkit.fluxcd.io"),
    hr: objects("HelmRelease"; "helm.toolkit.fluxcd.io"),
+   rs: objects("ResourceSet"; "fluxcd.controlplane.io"),
    prune: (reduce ($ctx.kustomizations // [] | .[]) as $k ({}; . + {(lint_key($k.cluster; $k.namespace; $k.name)): $k.prune}))};
 
+# Whether deleting a Kustomization, a removed object, deletes what it applied (F5)
+def collects: (.old.spec.deletionPolicy // "") as $policy
+  | if .old.spec.suspend == true or $policy == "Orphan" then false
+    elif $policy | IN("Delete", "WaitForTermination") then true
+    else .old.spec.prune == true end;
+
 # What Flux does on merge with a removed object, from its producer:
-#   deleted   a HelmRelease or a pruning Kustomization no longer renders it
+#   deleted   a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders it
 #   orphaned  a Kustomization that does not prune, or removed with `deletionPolicy: Orphan`
 #   kept      an annotation keeps it, or its producer stays in the cluster and keeps it
-#   ""        the prune setting of a Kustomization is unknown
-def fate($idx):
+#   ""        the prune setting of a Kustomization is unknown, or a removed Kustomization
+#             renders itself, as the entry of a cluster can: nothing tells what deletes it
+# $seen: the producers already walked up, which such a loop would repeat without end
+def fate($idx; $seen):
   .old.metadata.annotations as $a
   | lint_key(.cluster; .parent.namespace; .parent.name) as $k
-  | if .parent.kind == "HelmRelease" then
+  | ($seen + [.parent.kind + $k]) as $up
+  | if .parent.kind + $k | IN($seen[]) then ""
+    elif .parent.kind == "HelmRelease" then
       if ($a["helm.sh/resource-policy"] // "") == "keep" then "kept"
       # helm-controller uninstalls a deleted HelmRelease; one left in the cluster keeps its
       # release, whatever its render here says
       elif $idx.hr[$k].status != "removed" then "deleted"
-      else ($idx.hr[$k] | fate($idx)) | if . == "deleted" or . == "" then . else "kept" end end
+      else ($idx.hr[$k] | fate($idx; $up)) | if . == "deleted" or . == "" then . else "kept" end end
+    # flux-operator always collects what a ResourceSet no longer renders, there is no prune
+    # setting but an annotation on the object (F9)
+    elif .parent.kind == "ResourceSet" then
+      if flux_set([.old]; "fluxcd.controlplane.io/prune"; "disabled") then "kept"
+      elif $idx.rs[$k].status != "removed" then "deleted"
+      else ($idx.rs[$k] | fate($idx; $up)) | if . == "deleted" or . == "" then . else "kept" end end
     elif .parent.kind != "Kustomization" then ""
     # Settings read on the object in the cluster, not on the manifest that removes it (F3)
     elif flux_set([.old]; "kustomize.toolkit.fluxcd.io/prune"; "disabled")
@@ -159,12 +177,10 @@ def fate($idx):
       | if $obj.status == "removed" then
           # Its deletion collects what it applied. Left in the cluster, it keeps applying its
           # path, or fails to find it: nothing is deleted
-          ($obj | fate($idx)) as $own
+          ($obj | fate($idx; $up)) as $own
           | if $own == "" then ""
             elif $own != "deleted" then "kept"
-            elif ($obj.old.spec.deletionPolicy // "") == "Orphan" then "orphaned"
-            elif ($obj.old.spec.deletionPolicy // "") | IN("Delete", "WaitForTermination") then "deleted"
-            elif $obj.old.spec.prune == true then "deleted" else "orphaned" end
+            elif $obj | collects then "deleted" else "orphaned" end
         else
           # `flate get ks` names no cluster when the pull request tree keeps only one, while
           # the diff still names both sides. `//` would skip a false prune
@@ -173,6 +189,7 @@ def fate($idx):
           | if $prune == true then "deleted" elif $prune == false then "orphaned" else "" end
         end
     end;
+def fate($idx): fate($idx; []);
 
 def removal_kinds: ["StatefulSet", "PersistentVolumeClaim", "Namespace", "CustomResourceDefinition", "NetworkPolicy"];
 # Why deleting an object of one of removal_kinds matters, "" for another API group
@@ -202,10 +219,20 @@ def removals($ctx; $kinds):
       # A custom resource reusing one of these kinds is not what the warning describes
       | select(removal_risk != "" or (.kind | IN(removal_kinds[]) | not))
       | {resource: "\(.kind) \(lint_id)", parent: lint_parent, rule: "removed",
-         detail: ((if .to != null then "moves to `\(.to)`, deleted and recreated if `\(lint_parent)` reconciles first"
-             + (if .fate == "" then " and prunes" else "" end)
+         detail: ((if .to != null then "moves to `\(.to)`, deleted and recreated if "
+             + (if .fate == "" and .parent.kind != "Kustomization" then "its Kustomization prunes `\(lint_parent)` first"
+                else "`\(lint_parent)` reconciles first" + (if .fate == "" then " and prunes" else "" end) end)
            elif .fate == "" then "deleted on merge if the Kustomization prunes" else "deleted on merge" end)
            + (removal_risk | if . != "" then ": \(.)" else "" end))}),
+    # flate can print the removal of a Kustomization without the objects it applied: Flux
+    # deletes them all the same (D2). One moving to another producer keeps them
+    (($removed | map({(lint_parent): true}) | add // {}) as $listed
+      | $removed[] | select($kinds != [] and .to == null and is("kustomize.toolkit.fluxcd.io"; ["Kustomization"]))
+      | select((.fate | IN("deleted", "")) and collects
+          and $listed["Kustomization \(lint_id)\(cluster_suffix)"] == null)
+      | {resource: "\(.kind) \(lint_id)", parent: lint_parent, rule: "removed",
+         detail: ("deleted on merge" + (if .fate == "" then " if the Kustomization prunes," else "" end)
+           + " with every object it applied, and this diff lists none of them")}),
     # What another producer now applies is managed again
     ($removed | map(select(.fate == "orphaned" and .to == null)) | group_by(lint_parent)[]
       | {resource: (if length == 1 then "\(.[0].kind) \(.[0] | lint_id)" else "\(length) objects" end),
@@ -251,9 +278,22 @@ def transitions($removed):
       | "`\(.new.roleRef.kind) \(.new.roleRef.name)` cluster-wide to \($granted | map("`\(.)`") | join(", "))" as $what
       | $at + {rule: "rbac-widened", detail: (if $before == [] then "grants \($what)" else "now also grants \($what)" end)});
 
+# flate 0.8.1+ pairs an object that changes producer into one change, its producers in
+# producerChange (D1). Split it into the removal and the addition 0.8.0 printed, which the
+# rules read: a move keeps its warning (F6, F8). Without a producer on one side, the object
+# is applied by the entry path of the cluster, whose owner flate does not know: the change
+# stays whole, neither side can be told deleted
+def split_moves: .changes |= map(
+  if .status == "changed" and (.producerChange.from.kind // "") != "" and (.producerChange.to.kind // "") != "" then
+    # parent is the enclosing Kustomization of what a ResourceSet applies: read both producers
+    .producerChange as {$from, $to} | del(.producerChange)
+    | (.status = "removed" | .new = null | .parent = $from), (.status = "added" | .old = null | .parent = $to)
+  else . end);
+
 # lint: .removal_kinds overrides the kinds flagged when deleted
 def lint:
-  . as $ctx
+  split_moves as $ctx
+  | $ctx
   | (reduce (.changes[] | select(.status == "removed")) as $r ({}; . + {($r | object_key): $r})) as $removed
   # An added object that another producer removes has moved: it is updated in place, so it
   # is compared with its old manifest
@@ -301,5 +341,6 @@ def routine_path($change): . as $p | length as $n
 # else changed, no warning. Wary by design: a false "routine" would hide a real change
 def routine:
   .changes != [] and lint == []
-  and all(.changes[]; . as $c | .status == "changed"
+  # A change of producer is never routine, whatever the manifest does
+  and all(.changes[]; . as $c | .status == "changed" and .producerChange == null
     and ([diff_paths($c.old; $c.new)] | . != [] and all(.[]; routine_path($c))));

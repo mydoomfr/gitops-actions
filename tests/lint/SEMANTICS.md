@@ -39,6 +39,7 @@ helm-controller v1.7.2, source-controller v1.10.2, Helm v4.3.2 and flate v0.8.0.
 | F6 | Garbage collection deletes only objects whose `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels still name the Kustomization | a moved object is deleted if the old producer reconciles first | [manager_delete.go](https://github.com/fluxcd/pkg/blob/ssa/v0.83.0/ssa/manager_delete.go#L77-L89) |
 | F7 | Deleting a HelmRelease uninstalls the release, unless it is suspended | fate of a removed HelmRelease; suspension is not read | [helmrelease_controller.go](https://github.com/fluxcd/helm-controller/blob/v1.7.2/internal/controller/helmrelease_controller.go#L467-L478) |
 | F8 | A Kustomization takes over an object another one applied, by relabelling it, with no check of the previous owner | a move is a removal only if the old producer wins the race | [kustomization_controller.go](https://github.com/fluxcd/kustomize-controller/blob/v1.10.2/internal/controller/kustomization_controller.go#L494-L498) |
+| F9 | A ResourceSet deletes, after its steps are applied, the objects of its inventory it no longer renders, and all of them when it is deleted, except those with `fluxcd.controlplane.io/prune: disabled`; it has no `prune` setting | fate of an object whose old producer is a ResourceSet, which flate names since 0.8.1 | [resourceset_controller.go](https://github.com/controlplaneio-fluxcd/flux-operator/blob/v0.65.0/internal/controller/resourceset_controller.go#L693-L718) |
 
 ## Helm
 
@@ -56,6 +57,13 @@ helm-controller v1.7.2, source-controller v1.10.2, Helm v4.3.2 and flate v0.8.0.
 | R1 | An OCIRepository selects its artifact with `ref.digest`, `ref.semver` (narrowed by `semverFilter`) or `ref.tag`; a GitRepository with `ref.commit`, `name`, `semver`, `tag` or `branch` | routine: a tag, digest or semver range; not a branch, a commit or a filter | [ocirepository_types.go](https://github.com/fluxcd/source-controller/blob/v1.10.2/api/v1/ocirepository_types.go#L152-L170) |
 | R2 | A HelmRelease selects its chart version with `spec.chart.spec.version`, or `spec.chart.spec.ref` for an inline OCIRepository; with `chartRef`, from the referenced object | routine: those fields | [helmrelease_types.go](https://github.com/fluxcd/helm-controller/blob/v1.7.2/api/v2/helmrelease_types.go#L372-L437) |
 | R3 | flate leaves out of its diff `helm.sh/chart`, `app.kubernetes.io/version`, `chart` and `checksum/*`, in the labels and annotations of the object, its pod templates and its claim templates | routine: those labels pass, should a render keep them | [strip.go](https://github.com/home-operations/flate/blob/v0.8.0/internal/engine/diff/strip.go#L10-L15) |
+
+## flate
+
+| Id | Behavior | In the lint | Source |
+|---|---|---|---|
+| D1 | Since 0.8.1, an object that changes producer is one `changed` entry whose `producerChange` names both producers, their ownership labels left out of both manifests; an object the entry path applies has a producer without a kind. 0.8.0 prints a `removed` and an `added` entry. Two runs (`diff hr` and `diff ks`) are never paired: a move between a Kustomization and a HelmRelease keeps the 0.8.0 shape | split back into both entries when each side has a producer; otherwise read as a change, never routine | [prepare_pair.go](https://github.com/home-operations/flate/blob/v0.8.3/internal/engine/diff/prepare_pair.go#L53-L67) |
+| D2 | A diff can hold a removed Kustomization without the objects it applied: its file moves, unchanged, out of the cluster path but stays in the repository (0.8.0 to 0.8.3); it has a `kubeConfig` and is itself applied to that remote cluster (0.8.3); or it reads a source flate does not render | `removed` on the Kustomization itself, once, when it deletes what it applied and none of it is listed | observed with the flate binaries, no row in its documentation |
 
 ## Not checked
 

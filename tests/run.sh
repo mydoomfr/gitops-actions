@@ -312,6 +312,30 @@ check "keeps what flate lists when a Kustomization fails" bash -c \
   '[[ $(FLATE_OUT=single.json FLATE_RC=1 "$1" lint.json pr 2> err.txt) == *"\"name\":\"apps\""* ]] && grep -q "^::warning::flate could not list every" err.txt' _ "$lib/kustomization-prune.sh"
 check "falls back to an empty list when flate fails" bash -c \
   '[[ $(FLATE_OUT=/dev/null "$1" lint.json pr 2> err.txt) == "[]" ]] && grep -q "^::warning::" err.txt' _ "$lib/kustomization-prune.sh"
+# flate 0.8.1+: a move is one changed entry, its old producer in producerChange
+jq -n -L "$root/tests/lint" 'include "case"; {changes: [
+    {kind: "PersistentVolumeClaim", name: "same", parent: "Kustomization/new", from: "Kustomization/apps", old: {spec: {}}, new: {spec: {}}},
+    {kind: "ConfigMap", name: "edited", parent: "Kustomization/new", from: "Kustomization/apps", old: {data: {a: "1"}}, new: {data: {a: "2"}}},
+    {kind: "ConfigMap", name: "entry", from: "", old: {data: {a: "1"}}, new: {data: {a: "2"}}},
+    {kind: "ConfigMap", name: "other", parent: "Kustomization/new", new: {data: {a: "1"}}}
+  ] | map(case_change | del(.cluster)), suppressed: []}' > moves.json
+check "lists the prune settings for a move" bash -c \
+  '[[ $(FLATE_OUT=single.json "$1" moves.json pr) == *"\"name\":\"apps\""* ]]' _ "$lib/kustomization-prune.sh"
+jq '.changes |= map(select(.name == "entry"))' moves.json > entry.json
+: > flate.log
+check "skips the listing for a move from the entry path" bash -c \
+  '[[ $("$1" entry.json pr) == "[]" && ! -s flate.log ]]' _ "$lib/kustomization-prune.sh"
+KS_PRUNE=prune.json "$lib/flux-diff-comment.sh" moves.json 2> /dev/null
+check "counts a move in both producers" bash -c \
+  'grep -qxF "| \`flux-system/new\` | — | — | 1 | 2 (2 moved in) |  |" comment.md &&
+  grep -qxF "| \`flux-system/apps\` | — | — |  | 1 | 2 moved out |" comment.md &&
+  grep -qF "<code>flux-system/new</code>: 1 added, 2 changed (2 moved in)</summary>" comment.md &&
+  grep -qxF -- "- 2 objects moved to \`Kustomization flux-system/new\`" comment.md'
+check "shows what a move changes, or that it changes nothing" bash -c \
+  'grep -qxF -- "--- ConfigMap apps/edited (moved from Kustomization flux-system/apps)" comment.md &&
+  grep -qxF -- "=== PersistentVolumeClaim apps/same (moved from Kustomization flux-system/apps): same manifest" comment.md'
+check "warns about a move flate pairs" grep -qF \
+  '| `PersistentVolumeClaim apps/same` | `Kustomization flux-system/apps` | `removed` | moves to `Kustomization flux-system/new`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: ' comment.md
 rm "$work/bin/flate"
 unset FLATE_LOG
 

@@ -184,18 +184,30 @@ jq --argjson maxfields "$MAX_FIELDS" '
              (if .s.other then "descriptions or validations" else empty end)]
          | if . == [] then "—" else join("<br>") end end) as $fields
     | "| `\(.name)` | \($versions) | \($fields) |";
-  .changes | group_by([.parent.kind, .parent.namespace, .parent.name]) | map({
+  def producer: "\(.kind) \(id)";
+  def moved_from: .producerChange.from | select((.kind // "") != "");
+  # flate 0.8.1+ prints an object that changes producer once, under the new one: the old
+  # one gets an entry too, after its own changes, which give the group its path and reason
+  .changes | . + [.[] | .producerChange.to as $to | moved_from
+      | {parent: ., status: "moved", to: ($to | if (.kind // "") != "" then producer else "" end),
+         why: {why: "", source: ""}}]
+  | group_by([.parent.kind, .parent.namespace, .parent.name]) | map({
       kind: .[0].parent.kind,
       id: (.[0].parent | id),
       path: (.[0].parent.path // ""),
       why: .[0].why,
+      moved_in: map(select(.status == "changed") | moved_from) | length,
+      moved_out: map(select(.status == "moved").to) | group_by(.) | map({to: .[0], count: length}),
       added: map(select(.status == "added")) | length,
       changed: map(select(.status == "changed")) | length,
       removed: map(select(.status == "removed")) | length,
       charts: (if .[0].parent.kind == "HelmRelease" then charts(.[0].parent.name) else [] end),
       crds: [.[] | select(.kind == "CustomResourceDefinition") | {name, status, s: crd(.old; .new)} | . + {row: crdrow}],
-      changes: map({label: "\(.kind) \(id)", crd: (.kind == "CustomResourceDefinition"), old, new})
+      changes: map(select(.status != "moved")
+        | {label: ("\(.kind) \(id)" + ([moved_from | " (moved from \(producer))"] | add // "")),
+           crd: (.kind == "CustomResourceDefinition"), old, new})
     })
+  | map(.moves_out = ([.moved_out[].count] | add // 0))
   | sort_by(.kind != "HelmRelease", .kind, .id)' "$work/diff.json" > "$work/groups.json"
 
 # Wraps the given diff files in one fenced block, nothing when all are empty
@@ -208,9 +220,12 @@ for ((g = 0; g < ngroups; g++)); do
   jq -r --argjson g "$g" '.[$g] |
     "<details><summary><code>\(.id)</code>: "
     + ([(if .added > 0 then "\(.added) added" else empty end),
-        (if .changed > 0 then "\(.changed) changed" else empty end),
-        (if .removed > 0 then "\(.removed) removed" else empty end)] | join(", "))
+        (if .changed > 0 then "\(.changed) changed" + (if .moved_in > 0 then " (\(.moved_in) moved in)" else "" end) else empty end),
+        (if .removed > 0 then "\(.removed) removed" else empty end),
+        (if .moves_out > 0 then "\(.moves_out) moved out" else empty end)] | join(", "))
     + "</summary>\n",
+    (.moved_out | if . == [] then empty else
+      (.[] | "- \(.count) object\(if .count > 1 then "s" else "" end) moved to \(if .to != "" then "`\(.to)`" else "the entry path of the cluster" end)"), "" end),
     (if .crds != [] then
       "| CustomResourceDefinition | Versions | Fields added / removed |", "|---|---|---|",
       (.crds[] | .row),
@@ -234,7 +249,10 @@ for ((g = 0; g < ngroups; g++)); do
     done
     # Raw CRD diffs only go to the run summary: the comment shows their summary
     if [[ $crd == true ]]; then out=$work/crd-$g.md; else out=$work/diff-$g.md; fi
-    diff -u --label "$label" --label "$label" "$work/old.yaml" "$work/new.yaml" >> "$out" || true
+    # A move can leave both sides equal: say so rather than show nothing
+    if diff -u --label "$label" --label "$label" "$work/old.yaml" "$work/new.yaml" >> "$out"; then
+      printf '=== %s: same manifest\n' "$label" >> "$out"
+    fi
   done
   { cat "$work/head-$g.md"; fence "$work/diff-$g.md"; printf '</details>\n\n'; } > "$work/section-$g.md"
   { cat "$work/head-$g.md"; fence "$work/diff-$g.md" "$work/crd-$g.md"; printf '</details>\n\n'; } > "$work/full-$g.md"
@@ -294,11 +312,13 @@ jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
 table() { # <kind>
   jq -r --arg kind "$1" '
     def cell: if . == 0 then "" else tostring end;
+    def changed: (.changed | cell) + (if .moved_in > 0 then " (\(.moved_in) moved in)" else "" end);
+    def removed: [(.removed | cell | select(. != "")), (.moves_out | select(. > 0) | "\(.) moved out")] | join(", ");
     map(select(.kind == $kind)) |
     if $kind == "HelmRelease" then
       "#### HelmReleases", "",
       "| HelmRelease | Chart | Added | Changed | Removed |", "|---|---|--:|--:|--:|",
-      (.[] | "| `\(.id)` | \(if .charts == [] then "—" else .charts[:3] + (if (.charts | length) > 3 then ["+\((.charts | length) - 3) more"] else [] end) | join("<br>") end) | \(.added | cell) | \(.changed | cell) | \(.removed | cell) |")
+      (.[] | "| `\(.id)` | \(if .charts == [] then "—" else .charts[:3] + (if (.charts | length) > 3 then ["+\((.charts | length) - 3) more"] else [] end) | join("<br>") end) | \(.added | cell) | \(changed) | \(removed) |")
     else
       # Long URLs keep their host and last three segments, the version usually among them
       def short: if test("://") then capture("^[a-z+]+://(?<host>[^/]+)/(?<path>.*)$") // {host: ., path: ""}
@@ -307,7 +327,7 @@ table() { # <kind>
         indirect: "shared base or variable", edited: "kustomization edited", direct: "edited here"}[.why] // "—";
       "#### \($kind)s", "",
       "| \($kind) | Why | Path | Added | Changed | Removed |", "|---|---|---|--:|--:|--:|",
-      (.[] | "| `\(.id)` | \(.why | why) | \(if .path != "" then "`\(.path)`" else "—" end) | \(.added | cell) | \(.changed | cell) | \(.removed | cell) |")
+      (.[] | "| `\(.id)` | \(.why | why) | \(if .path != "" then "`\(.path)`" else "—" end) | \(.added | cell) | \(changed) | \(removed) |")
     end, ""' "$work/groups.json"
 }
 
