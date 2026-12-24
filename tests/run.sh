@@ -389,8 +389,9 @@ mkdir -p pr/apps/my.app pr/apps/myXapp && echo "a: 1" > pr/apps/my.app/cm.yaml &
 kustomization apps/img deployment.yaml
 printf 'images:\n  - name: app\n    newTag: "1"\n' >> pr/apps/img/kustomization.yaml
 printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: crds\n  namespace: flux-system\nspec:\n  path: ./config/crd\n  sourceRef:\n    kind: GitRepository\n    name: gateway-api\n' > pr/clusters/test/crds.yaml
-# Kustomizations reading an OCIRepository: declared in the tree, it is fetched whatever the
-# local files; undeclared, flate reads the working tree
+# Kustomizations reading an OCIRepository: declared in the tree and not the source of the
+# cluster path itself, it is fetched whatever the local files; undeclared, flate reads the
+# working tree
 cat > pr/clusters/test/oci.yaml << 'EOF2'
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
@@ -538,6 +539,69 @@ check "of two Kustomizations with the same name, the one with the same path coun
 check "reads the whole tree, with a warning, for a missing cluster path" \
   bash -c 'grep -q "::warning::.*clusters/nope" nope.err && diff -q scope.json scope-nope.json'
 check "a tree without Flux objects gives an empty scope" bash -c '[[ $("$0" empty.json "$PWD/empty/pr" "$PWD/empty/pr") == "{}" ]]' "$lib/kustomization-scope.sh"
+
+# What flate 0.8.3 reads for own-app, whose files the pull request edits: the two trees
+# (direct), or something the git diff does not show (external)
+git -C pr remote add origin https://github.com/example/fleet
+mkdir -p pr/clusters/own base/clusters/own
+jq -n '{changes: [{parent: {kind: "Kustomization", namespace: "flux-system", name: "own-app", path: "apps/whoami"}}]}' > own.json
+own_source() { # <kind> <spec> <path applied from the source> <path of own-app>
+  printf 'apiVersion: source.toolkit.fluxcd.io/v1\nkind: %s\nmetadata:\n  name: own\n  namespace: flux-system\nspec: {%s}\n' "$1" "$2"
+  printf -- '---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n  namespace: flux-system\nspec:\n  path: %s\n  sourceRef:\n    kind: %s\n    name: own\n' \
+    own-sync "$3" "$1" own-app "$4" "$1"
+}
+own() { # <why> <kind> <spec> [<spec in base>], APPLIED and APP_PATH overriding the paths
+  own_source "$2" "$3" "${APPLIED-./clusters/own}" "${APP_PATH-./apps/whoami}" > pr/clusters/own/sync.yaml
+  own_source "$2" "${4-$3}" "${APPLIED-./clusters/own}" "${APP_PATH-./apps/whoami}" > base/clusters/own/sync.yaml
+  "$lib/kustomization-scope.sh" "${KS-own.json}" "$PWD/pr" "$PWD/base" clusters/own | jq -e --arg why "$1" '.["flux-system/own-app"].why == $why'
+}
+# The same with the cluster path applied from elsewhere, with the root of the source applied,
+# and with FLATE_SOURCE_ROOT
+second() { APPLIED=./infra own "$@"; }
+at_root() { APPLIED=./ own "$@"; }
+mapped() { FLATE_SOURCE_ROOT=$1 second "${@:2}"; }
+fleet='url: https://github.com/example/fleet.git' other='url: https://github.com/example/other' oci='url: oci://ghcr.io/example/fleet'
+bucket='endpoint: s3.example.com, bucketName'
+check "the OCIRepository applying the cluster path is the working tree" own direct OCIRepository "$oci"
+check "so is one with a plain tag" own direct OCIRepository "$oci, ref: {tag: latest}"
+check "a semver OCIRepository is external" own external OCIRepository "$oci, ref: {semver: 1.x}"
+check "a digest OCIRepository is external" own external OCIRepository "$oci, ref: {tag: latest, digest: 'sha256:aaaa'}"
+check "the Bucket applying the cluster path is the working tree" own direct Bucket "$bucket: fleet"
+check "a Bucket with a slash in its name is external" own external Bucket "$bucket: fleet/prod"
+check "the GitRepository applying the cluster path is the working tree, whatever its URL" own direct GitRepository "$other, ref: {branch: main}"
+check "a GitRepository pinned to a tag is external" own external GitRepository "$fleet, ref: {tag: v1}"
+check "a GitRepository pinned to a commit is external" own external GitRepository "$fleet, ref: {branch: main, commit: abcd}"
+check "a GitRepository with submodules is external" own external GitRepository "$fleet, recurseSubmodules: true"
+check "a source pinned on the base side only is external" own external GitRepository "$fleet, ref: {branch: main}" "$fleet, ref: {tag: v1}"
+check "a second GitRepository on this repository is the working tree" second direct GitRepository "url: 'ssh://git@github.com/Example/fleet', ref: {branch: main}"
+check "so is one with a scp URL" second direct GitRepository "url: 'git@github.com:example/fleet.git', ref: {name: refs/heads/main}"
+check "a GitRepository on another repository is external, even where its path exists locally" second external GitRepository "$other, ref: {branch: main}"
+check "a second OCIRepository is external" second external OCIRepository "$oci"
+check "an OCIRepository whose root is applied is external" at_root external OCIRepository "$oci"
+check "a mapped OCIRepository is the working tree" mapped flux-system/own=. direct OCIRepository "$oci"
+check "a mapping of another namespace does not count" mapped apps/own=. external OCIRepository "$oci"
+check "a mapped GitRepository is the working tree, even pinned" mapped x=y:own=. direct GitRepository "$fleet, ref: {tag: v1}"
+check "a mapped pinned GitRepository on another repository is external" mapped own=. external GitRepository "$other, ref: {tag: v1}"
+check "a pinned GitRepository mapped to a directory is external" mapped own=apps external GitRepository "$fleet, ref: {tag: v1}"
+jq '.changes[].parent.path = "whoami"' own.json > own-dir.json
+in_directory() { KS=own-dir.json APP_PATH=./whoami mapped own=./apps/ "$@"; }
+check "a path is looked up in the mapped directory" in_directory direct OCIRepository "$oci"
+own_source GitRepository "$fleet" ./clusters/own ./apps/whoami | yq 'select(.metadata.name == "own-sync") | .metadata.name = "other"' \
+  > pr/clusters/own/other.yaml
+check "of two sources applying the cluster path, neither is taken for the working tree" own external OCIRepository "$oci"
+rm pr/clusters/own/other.yaml
+flux_instance() { # <why> <ref> <ref in base>
+  local tree ref=$2
+  for tree in pr base; do
+    printf 'apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata:\n  name: flux\n  namespace: flux-system\nspec:\n  sync: {kind: GitRepository, name: own, url: https://github.com/example/fleet, ref: %s, path: clusters/own}\n' "$ref" \
+      > "$tree/clusters/own/instance.yaml"
+    own_source GitRepository "$fleet" ./clusters/own ./apps/whoami | sed '1,/^---/d' > "$tree/clusters/own/sync.yaml"
+    ref=$3
+  done
+  "$lib/kustomization-scope.sh" own.json "$PWD/pr" "$PWD/base" clusters/own | jq -e --arg why "$1" '.["flux-system/own-app"].why == $why'
+}
+check "the sync of a FluxInstance on a branch is the working tree" flux_instance direct refs/heads/main refs/heads/main
+check "the sync of a FluxInstance on a tag is external" flux_instance external refs/tags/v2 refs/tags/v1
 
 echo "# flux-diff with the Kustomization scope"
 mkdir "$work/ks-scope" && cd "$work/ks-scope"

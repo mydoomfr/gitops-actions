@@ -32,8 +32,9 @@ diff only lists the Kustomizations whose change it does not show, and says why:
 | `edited` | a `kustomization.yaml` that adds a component or a patch, renames or relabels | the reference, not its effect |
 
 A Kustomization reads `source` when its `sourceRef` is an `ExternalArtifact` (the output
-of an `ArtifactGenerator`), an `OCIRepository` or `Bucket` declared in the repository, or
-when its path is missing from the repository, such as one in another `GitRepository`.
+of an `ArtifactGenerator`) or a source declared in the repository that is not read from the
+pull request's files, see [Flux sources](#flux-sources), or when its path is missing from
+the repository.
 
 Every other changed Kustomization (an edited manifest, an `images:` tag bump in a
 `kustomization.yaml`) is `direct`: the git diff shows its change, so it is only counted
@@ -191,18 +192,26 @@ compared, and the label names them.
 
 ## Flux sources
 
-- A source that a Kustomization reads and that nothing in the repository declares or
-  produces, whatever its kind, is read from the pull request and base trees: committing
-  the `flux-system` `GitRepository` is not required, nor a Flux Operator `FluxInstance`
-  that lives only in the cluster. The chart source of a HelmRelease must still be
-  declared.
-- A source produced by an object the repository declares, such as the `OCIRepository`
-  of a `FluxInstance` sync committed here, cannot be fetched offline: its Kustomizations
-  fail to render and the comment says so.
-- A second `GitRepository` pointing at this repository with only a `branch` shows the pull
-  request's change, when its URL names the same repository as the `origin` remote that
-  `actions/checkout` sets (`https://` or `ssh://git@`, with or without `.git`). Pinned to a
-  tag or a commit, it is fetched as such.
+The Kustomizations of these sources are rendered from the pull request and base trees, so
+the diff shows what the pull request changes in them:
+
+- a source that nothing in the repository declares or produces, whatever its kind:
+  committing the `flux-system` `GitRepository` is not required, nor a Flux Operator
+  `FluxInstance` that lives only in the cluster. The chart source of a HelmRelease must
+  still be declared;
+- the source the cluster itself is applied from, in `gotk-sync.yaml` or in the `sync` of a
+  `FluxInstance`: a `GitRepository` on a branch, whatever its name or URL, an
+  `OCIRepository` without `ref` or with a plain tag, a `Bucket`;
+- a second `GitRepository` pointing at this repository with only a `branch`, when its URL
+  names the same repository as the `origin` remote that `actions/checkout` sets
+  (`https://` or `ssh://git@`, with or without `.git`).
+
+Any other source is outside the pull request: one pinned to a tag, a commit, a semver range
+or a digest, one with `recurseSubmodules`, another repository or artifact. Its
+Kustomizations are only rendered when the pull request changes the source or the
+Kustomization itself, a version bump for example: the source is then fetched, which fails,
+and the comment says so, when it needs credentials the job does not have.
+
 - A chart stored in the repository is built with its `file://` dependencies, so a change
   to a subchart shows in the HelmRelease diff.
 - `GitRepository` `spec.include` is applied, and `valuesFrom` entries with a `targetPath`
@@ -248,8 +257,12 @@ keep only `Secret` in `helmrelease-skip-kinds` (this replaces the former job-lev
 - Whether the git diff shows a Kustomization change is inferred from the files the pull
   request changes: an edited manifest under a Kustomization's path counts as shown,
   even when the same pull request also changes a shared base it uses.
-- A Kustomization reading another `GitRepository` whose path also exists in this
-  repository is listed as `shared`, `edited` or counted, not as `source`.
+- A cluster applied from a parent of the `path` input, by an `OCIRepository`, a `Bucket` or
+  a `GitRepository` with another URL than this repository, has all its changed
+  Kustomizations listed as `source`, those the git diff shows included.
+- Under a Kustomization or a HelmRelease with `spec.kubeConfig`, only the objects it
+  applies itself are diffed: what a Kustomization or HelmRelease among them deploys to the
+  remote cluster is not. Run the action on the path of that cluster to review it.
 - Images are read from `image` and `imageName` fields, and from `repository`, `image` and
   `version` set side by side (NVIDIA `ClusterPolicy`, whose driver images fail to scan: the
   operator adds the node OS to their tag). A custom resource that splits an image into
