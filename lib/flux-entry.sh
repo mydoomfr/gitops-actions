@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Usage: flux-entry.sh <tree> [<cluster-path>]
+# Usage: flux-entry.sh <tree> [<cluster-path> [<other tree>]]
 # Prints the directory of <tree> to hand to flate for the cluster path. Without one, only
-# removes what an earlier call wrote.
+# removes what an earlier call wrote. The other tree is the one flate compares it with.
 # flate starts where Flux does: the folder of the gotk-sync.yaml `flux bootstrap` writes
 # (flux-system, or another --namespace), when it applies the cluster path. Given the cluster
 # path, flate 0.8.1+ loses the Kustomizations, without an error, when that folder's
@@ -12,7 +12,8 @@
 #   loses the Kustomizations from either;
 # - the sync only applies a directory below: the same, when the folder has patches;
 # - git holds no sync, such as with a FluxInstance that only lives in the cluster: a sync made
-#   up here keeps the cluster in one piece.
+#   up here keeps the cluster in one piece. Not when the other tree has to be read by
+#   subdirectory: every object next to the Kustomizations would look deleted.
 # The cluster path remains for the others.
 # Called for each tree, as a pull request may add or remove the bootstrap.
 set -euo pipefail
@@ -45,7 +46,7 @@ listed() { # <folder>
 patched() { # <dir>
   local file
   file=$(kustomization "$1")
-  [[ -n $file ]] && yq -e '[.patches, .patchesStrategicMerge, .patchesJson6902, .replacements, .images, .replicas,
+  [[ -n $file ]] && yq -e '[.patches, .patchesStrategicMerge, .patchesJson6902, .replacements, .images, .imageTags, .replicas,
     .vars, .crds, .configurations, .transformers, .labels[].fields] | .[] | select(length > 0)' "$file" > /dev/null 2>&1
 }
 
@@ -76,8 +77,9 @@ json() { yq -o json -I0 --no-doc '.' "$@" 2> /dev/null; } # <file>..., one objec
 unsynced() { # <dir> <path>
   local file flux=() loose=()
   [[ -d $1 ]] || return 1
+  # Neither Flux nor flate applies .sops.yaml or .github: dot files are left out of both lists
   while read -r file; do flux+=("$file"); done < \
-    <(grep -rlE --include='*.yaml' --include='*.yml' 'fluxcd\.(controlplane\.)?io/' "$1")
+    <(grep -rlE --include='*.yaml' --include='*.yml' --exclude='.*' --exclude-dir='.*' 'fluxcd\.(controlplane\.)?io/' "$1")
   (( ${#flux[@]} )) && json "${flux[@]}" | jq -se --arg path "$2" '
     def norm: ltrimstr("./") | rtrimstr("/") | if . == "." then "" else . end;
     def within($dir): $dir == "" or . == $dir or startswith($dir + "/");
@@ -88,7 +90,7 @@ unsynced() { # <dir> <path>
     and all(.[] | select(.kind == "Kustomization") | .spec.path // "" | norm; . as $dir | (within($path) or ($path | within($dir))) | not)' \
     > /dev/null 2>&1 || return 1
   # Flux applies a directory with a kustomization file as one resource, and any other file as is
-  while read -r file; do loose+=("$file"); done < <(find "$1" -type d \( -exec test -f {}/kustomization.yaml \; \
+  while read -r file; do loose+=("$file"); done < <(find "$1" -name '.*' ! -path "$1" -prune -o -type d \( -exec test -f {}/kustomization.yaml \; \
     -o -exec test -f {}/kustomization.yml \; -o -exec test -f {}/Kustomization \; \) -prune \
     -o -type f \( -name '*.yaml' -o -name '*.yml' \) -print)
   (( ${#loose[@]} == 0 )) || json "${loose[@]}" | jq -se '
@@ -96,8 +98,33 @@ unsynced() { # <dir> <path>
     | all(.[]; all(.[]; type == "string")) and length == (unique | length)' > /dev/null 2>&1
 }
 
+# Sets whole and part, the first folders of <tree> whose sync applies the cluster path as such
+find_sync() { # <tree>
+  local sync folder
+  whole='' part=''
+  for sync in "$1${cluster:+/$cluster}"/*/gotk-sync.yaml; do
+    [[ -f $sync ]] || continue
+    folder=${sync%/*}
+    listed "$folder" || continue
+    case $(applies "$1" "${folder#"$1"/}" "$cluster") in
+      whole) whole=${whole:-$folder} ;;
+      part) part=${part:-$folder} ;;
+    esac
+  done
+}
+
+# Whether the cluster of <tree> can be read in one piece too: from a sync, made up or not, or from
+# the one flate makes of a FluxInstance. One that is not there at all has nothing to compare
+in_one_piece() { # <tree>
+  local dir=$1${cluster:+/$cluster}
+  find_sync "$1"
+  [[ -n $whole$part || ! -d $dir ]] || unsynced "$dir" "$cluster" ||
+    grep -rqE --include='*.yaml' --include='*.yml' --exclude-dir='.*' '^kind: *FluxInstance' "$dir"
+}
+
 # What an earlier call for <tree> wrote
 clean() {
+  if [[ -f $tree/.flux-entry/sourceignore ]]; then mv "$tree/.flux-entry/sourceignore" "$tree/.sourceignore"; fi
   git -C "$tree" rm -rqf --cached --ignore-unmatch .flux-entry > /dev/null 2>&1 || true
   rm -rf "$tree/.flux-entry"
 }
@@ -119,16 +146,7 @@ clean
 if (( $# == 1 )); then exit; fi
 cluster=$(normalize "$2")
 entry=$tree${cluster:+/$cluster}
-whole='' part=''
-for sync in "$entry"/*/gotk-sync.yaml; do
-  [[ -f $sync ]] || continue
-  folder=${sync%/*}
-  listed "$folder" || continue
-  case $(applies "$tree" "${folder#"$tree"/}" "$cluster") in
-    whole) whole=${whole:-$folder} ;;
-    part) part=${part:-$folder} ;;
-  esac
-done
+find_sync "$tree"
 if [[ -n $whole ]]; then
   # From the cluster path up: the sync may apply a parent directory
   dir=$entry
@@ -136,7 +154,7 @@ if [[ -n $whole ]]; then
   if patched "$dir" && ! patched "$whole"; then own_entry < "$whole/gotk-sync.yaml"; else entry=$whole; fi
 elif [[ -n $part ]]; then
   own_entry < "$part/gotk-sync.yaml"
-elif unsynced "$entry" "$cluster"; then
+elif unsynced "$entry" "$cluster" && { [[ -z ${3:-} ]] || in_one_piece "$3"; }; then
   # A source no file declares is the working tree to flate. Its own name: flate mixes it up with
   # the flux-system the other tree may declare
   own_entry << EOF
@@ -153,5 +171,10 @@ spec:
     kind: GitRepository
     name: flux-entry
 EOF
+  # Nor does flate read a file the .sourceignore leaves out, such as one that lists what to keep
+  if [[ -f $tree/.sourceignore && ! -L $tree/.sourceignore ]]; then
+    cp -p "$tree/.sourceignore" "$entry/sourceignore"
+    printf '\n!/.flux-entry\n' >> "$tree/.sourceignore"
+  fi
 fi
 printf '%s\n' "$entry"

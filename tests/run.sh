@@ -457,7 +457,7 @@ printf '%s\r\n' 'resources: [flux-system]' "$patches" > own/clusters/a/kustomiza
 own "copies the sync out of a patched cluster path" own
 check "copies it as it is" cmp own/.flux-entry/gotk-sync.yaml own/clusters/a/flux-system/gotk-sync.yaml
 own "copies it again on the next call" own
-for field in 'images: [{name: a, newTag: b}]' 'replacements: [{path: r.yaml}]' 'labels: [{pairs: {a: b}, fields: [{path: spec/x}]}]'; do
+for field in 'images: [{name: a, newTag: b}]' 'imageTags: [{name: a, newTag: b}]' 'replacements: [{path: r.yaml}]' 'labels: [{pairs: {a: b}, fields: [{path: spec/x}]}]'; do
   printf '%s\n' 'resources: [flux-system]' "$field" > own/clusters/a/kustomization.yaml
   own "takes ${field%%:*} for patches" own
 done
@@ -517,6 +517,34 @@ keeps "keeps a cluster path with a FluxInstance"
 echo 'a: 1' > nosync/clusters/a/values.yaml
 printf '%s\n' 'resources: [web.yaml]' > nosync/clusters/a/kustomization.yaml
 own "makes a sync up for a kustomization.yaml, which picks the files Flux applies" nosync
+rm nosync/clusters/a/kustomization.yaml nosync/clusters/a/values.yaml
+mkdir nosync/clusters/a/.github
+printf 'creation_rules: []\n' | tee nosync/clusters/a/.sops.yaml > nosync/clusters/a/.github/fluxcd.io.yaml
+own "makes a sync up next to files Flux ignores, such as .sops.yaml" nosync
+# A source that lists what to keep: flate has to read .flux-entry too
+printf '/*\n!/clusters' > nosync/.sourceignore
+own "makes a sync up where .sourceignore lists what to keep" nosync
+own "does it again on the next call" nosync
+check "lets it through once" bash -c '[[ $(grep -c "" nosync/.sourceignore) == 3 && $(tail -n 1 nosync/.sourceignore) == "!/.flux-entry" ]]'
+"$lib/flux-entry.sh" nosync
+check "puts .sourceignore back" test "$(cat nosync/.sourceignore)" = $'/*\n!/clusters'
+# The two trees start from the same place: against a made-up sync, one read by subdirectory would
+# seem to delete every object next to the Kustomizations
+against() { # <description> <other tree> <entry>
+  check "$1" test "$("$lib/flux-entry.sh" nosync clusters/a "$2")" = "nosync/$3"
+}
+against "makes a sync up when the other tree has no cluster yet" none .flux-entry
+cp -R nosync other
+against "makes a sync up when the other tree gets one too" other .flux-entry
+ks other/clusters/a/part.yaml infra ./clusters/a/infra
+against "keeps the cluster path when the other tree has to keep it" other clusters/a
+rm other/clusters/a/part.yaml
+bootstrap other/clusters/a/flux-system ./clusters/a
+against "makes a sync up when the other tree has a bootstrap" other .flux-entry
+rm -r other/clusters/a/flux-system
+printf '%s\n' 'apiVersion: fluxcd.controlplane.io/v1' 'kind: FluxInstance' 'metadata: {name: flux}' > other/clusters/a/flux.yaml
+against "makes a sync up when the other tree has a FluxInstance" other .flux-entry
+"$lib/flux-entry.sh" nosync
 
 # In a repository whose .gitignore lists what to keep, flate only reads the files of the index
 git -C own init -q

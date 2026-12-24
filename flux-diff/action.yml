@@ -85,8 +85,8 @@ runs:
         : > "$dir/ks.json"
         # Left by another cluster rendered in the same job
         rm -f "$dir/ks.err" "$dir/noop" "$dir/note-only"
-        pr=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" pr "$CLUSTER_PATH")
-        base=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" base "$CLUSTER_PATH")
+        pr=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" pr "$CLUSTER_PATH" base)
+        base=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" base "$CLUSTER_PATH" pr)
         args=()
         if [[ -n $ALLOW_MISSING_KINDS ]]; then args+=(--allow-missing-kinds "$ALLOW_MISSING_KINDS"); fi
         # Render failures still print the other changes, with the failed producers under .suppressed

@@ -127,6 +127,9 @@ for tree in pr base; do
   mkdir "$tree/clusters/e2e/more"
   mv "$tree/clusters/e2e/static.yaml" "$tree/clusters/e2e/more/"
   yq -i '.spec.dependsOn = [{"name": "crds"}]' "$tree/clusters/e2e/more/static.yaml"
+  # A file Flux does not apply, and a .sourceignore that lists what to keep, without .flux-entry
+  echo 'creation_rules: []' > "$tree/clusters/e2e/.sops.yaml"
+  (cd "$tree" && printf '/*\n' && printf '!/%s\n' * && echo .sops.yaml) > sourceignore && mv sourceignore "$tree/.sourceignore"
 done
 layout "no sync in git"
 

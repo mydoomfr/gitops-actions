@@ -30,7 +30,8 @@ with the patches of the `kustomization.yaml` next to it, then everything it appl
 - **A `FluxInstance` in the path, or a `path` holding several clusters**: the whole directory
   is read instead.
 
-The render may write a `.flux-entry` directory in `pr/` and `base/`, removed when it ends.
+The render may write a `.flux-entry` directory in `pr/` and `base/`, and a line for it in their
+`.sourceignore`, both removed when it ends.
 
 ## What the git diff hides in Kustomizations
 
@@ -390,6 +391,6 @@ keep only `Secret` in `helmrelease-skip-kinds` (this replaces the former job-lev
   from an `OCIRepository` pinned to a digest (`ref: sha256:…`): flate does not report it.
 - When git does not hold what applies the `path`, such as with a `FluxInstance` that lives only
   in the cluster, objects sitting directly in it, next to the Kustomizations, are not compared
-  if a file there is not a Kubernetes object, two have the same kind and name, or a
-  Kustomization applies a subdirectory. Add a `kustomization.yaml` listing the files to apply,
-  or commit the `FluxInstance`.
+  if, in the pull request or in the base, a file there is not a Kubernetes object, two have the
+  same kind and name, or a Kustomization applies a subdirectory. Add a `kustomization.yaml`
+  listing the files to apply, or commit the `FluxInstance`.
