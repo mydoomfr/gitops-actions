@@ -913,6 +913,40 @@ check "says what the pull request diff already shows" bash -c 'grep -q "^✅ No 
 KS_SCOPE=scope.json KS_MODE=none "$lib/flux-diff-comment.sh" hr.json "$fixtures/flate-diff-ks.json"
 check "never calls changes the input leaves out unchanged" bash -c 'grep -q "^✅ No rendered change to list\.$" comment.md && grep -q "left out by the \`kustomizations\` input" comment.md'
 
+# An object that leaves a Kustomization for another one: the pull request diff does not
+# show that the first stops rendering it, unless both are direct
+move() { # <why of the old producer> <why of the new one> [VAR=value]...
+  rm -f noop
+  jq -n --arg from "$1" --arg to "$2" '{"flux-system/a": {why: $from, source: "", path: "apps/a"}, "flux-system/b": {why: $to, source: "", path: "apps/b"}}' > move-scope.json
+  env KS_SCOPE=move-scope.json "${@:3}" "$lib/flux-diff-comment.sh" move.json
+}
+jq -n '{apiVersion: "v1", kind: "Service", metadata: {name: "web", namespace: "apps"}} as $object
+  | {kind: "Kustomization", namespace: "flux-system", name: "a", path: ""} as $a | {kind: "Kustomization", namespace: "flux-system", name: "b", path: "apps/b"} as $b
+  | {changes: [{kind: "Service", namespace: "apps", name: "web", status: "changed", parent: $b,
+      producerChange: {from: $a, to: ($b + {path: ""})}, old: ($object + {spec: {type: "LoadBalancer"}}), new: ($object + {spec: {type: "ClusterIP"}})}]}' > move.json
+move indirect direct
+check "lists an object a listed Kustomization loses to a direct one, with the reason and path of both" bash -c \
+  '[[ ! -f noop ]] && grep -q "^| \`flux-system/a\` | shared base or variable | \`apps/a\` |  |  | 1 moved out |$" comment.md &&
+  grep -q "^| \`flux-system/b\` | edited here | \`apps/b\` |  | 1 (1 moved in) |  |$" comment.md && ! grep -q "more Kustomization" comment.md'
+move direct edited
+check "lists an object a listed Kustomization takes from a direct one" bash -c \
+  '[[ ! -f noop ]] && grep -q "^| \`flux-system/a\` | edited here | \`apps/a\` |  |  | 1 moved out |$" comment.md'
+move direct direct
+check "only counts a move the pull request diff shows on both sides" bash -c \
+  '[[ -f noop ]] && grep -q "^_2 more Kustomizations changed exactly as the pull request diff shows._$" comment.md'
+move indirect indirect KS_MODE=none
+check "lists no move with none" test -f noop
+rm -f noop
+
+# Two clusters with the same Kustomization
+jq '.changes[0] as $change | ["clusters/prod", "clusters/staging"] | map({cluster: ., changes: [$change | del(.producerChange)],
+  suppressed: [{parent: {kind: "Kustomization", namespace: "flux-system", name: "c"}, side: "current", count: 1, reason: "x"}]})' move.json > two-clusters.json
+echo '{"clusters/prod flux-system/b": {"why": "indirect", "source": "", "path": "apps/b"}, "clusters/staging flux-system/b": {"why": "direct", "source": "", "path": "apps/b"}}' > two-scope.json
+KS_SCOPE=two-scope.json KS_MODE=all "$lib/flux-diff-comment.sh" two-clusters.json
+check "gives each cluster its row" bash -c \
+  'grep -q "^| \`flux-system/b (clusters/prod)\` | shared base or variable |" comment.md && grep -q "^| \`flux-system/b (clusters/staging)\` | edited here |" comment.md &&
+  grep -q "^| \`flux-system/c (clusters/prod)\` | PR |" comment.md'
+
 # The Kustomization applying clusters/a fails on one side: flate credits the bootstrap
 # folder to the entry path on that side
 failed_entry() { # <side> <status> <path of the failed Kustomization> <path of the entry>

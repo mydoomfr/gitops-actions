@@ -49,6 +49,11 @@ Every other changed Kustomization (an edited manifest, an `images:` tag bump in 
 and on its own never opens a comment. A Renovate image or chart bump stays as quiet as
 before.
 
+An object that moves from one Kustomization to another is listed when either of them has
+one of these reasons, since the git diff may not show that the old one stops rendering it.
+A Kustomization that loses objects because the pull request renames it, removes it or points
+it at another path counts as `edited`. Between two `direct` ones, the move is only counted.
+
 Pick the reasons with the `kustomizations` input:
 
 ```yaml
@@ -141,9 +146,9 @@ warnings:
 ```
 
 An object that moves is diffed once, under its new producer, `(moved from …)` in the
-diff header; the row of the old one says how many objects moved out. An object rendered by
-two Kustomizations that one of them stops rendering may not be listed at all: flate keeps
-one producer for each object.
+diff header; the row of the old one says how many objects moved out, and why it is listed.
+An object rendered by two Kustomizations that one of them stops rendering may not be listed
+at all: flate keeps one producer for each object.
 
 The `prune` setting of each Kustomization is read with an extra `flate get ks`, only
 when a Kustomization removes an object or loses it to another producer; for a Kustomization

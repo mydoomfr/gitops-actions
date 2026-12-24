@@ -9,7 +9,8 @@
 # and a short comment.md saying so, with the Kustomizations only counted.
 # KS_SCOPE: output of kustomization-scope.sh. KS_MODE picks the Kustomizations listed:
 # auto (remote,source,shared,edited), all, none, or a comma-separated list of those
-# reasons and direct. The others are only counted. LINT=false turns off the warnings of
+# reasons and direct. The others are only counted. An object that changes producer is listed
+# when either side is. LINT=false turns off the warnings of
 # flux-lint.jq, which read every change, listed or not. KS_PRUNE: output of
 # kustomization-prune.sh. REMOVAL_KINDS: kinds warned about when deleted, comma-separated.
 # A pull request that only bumps images and versions, all rendered, is labelled routine;
@@ -77,11 +78,17 @@ else
 fi
 
 jq --slurpfile scope <(if [[ -n $KS_SCOPE ]]; then cat "$KS_SCOPE"; else echo '{}'; fi) --arg reasons "$reasons" '
-  def key: "\(.namespace // "")/\(.name)";
-  def why: $scope[0][.parent | key].why // "";
+  # As kustomization-scope.sh names them
+  def key($cluster): (if $cluster != "" then "\($cluster) " else "" end) + "\(.namespace // "")/\(.name)";
+  def why($cluster): $scope[0][key($cluster)].why // "";
   # A Kustomization the scope does not know stays listed
-  def listed: .parent.kind != "Kustomization" or ($reasons != "none"
-    and ($reasons == "all" or why == "" or (why | IN($reasons | split(",")[]))));
+  def picked($cluster): .kind != "Kustomization" or $reasons == "all"
+    or (why($cluster) | . == "" or IN($reasons | split(",")[]));
+  def former: .producerChange.from | objects | select((.kind // "") != "");
+  # An object that leaves a listed Kustomization is listed under its new one, whatever its
+  # reason: the pull request diff does not show that the first stops rendering it
+  def listed: .cluster as $c | (.parent.kind != "Kustomization" or $reasons != "none")
+    and ((.parent | picked($c)) or any(former; picked($c)));
   # Secret values never reach the comment: each key only says whether it changed
   def mask:
     (.old // {}) as $o
@@ -98,10 +105,13 @@ jq --slurpfile scope <(if [[ -n $KS_SCOPE ]]; then cat "$KS_SCOPE"; else echo '{
         and ("\(.kind)/\(.namespace)/\(.name)" | IN($values[]))) | not)
       | if .kind == "Secret" then mask else . end)
   # Kustomizations not listed are only counted: those the pull request diff shows, and the others
-  | ([.changes[] | select(listed | not) | {key: (.parent | key), why: why}] | unique) as $left
+  | ([.changes[] | select(listed | not) | .cluster as $c | (.parent, former) | select(.kind == "Kustomization") | {key: key($c), why: why($c)}] | unique) as $left
   | .shown = ($left | map(select(.why == "direct")) | length)
   | .skipped = ($left | map(select(.why != "direct")) | length)
-  | .changes |= map(select(listed) | .why = ($scope[0][.parent | key] // {why: "", source: ""}))' "$work/raw.json" > "$work/diff.json"
+  | {why: "", source: ""} as $unknown
+  | .changes |= map(select(listed) | .cluster as $c
+      | .why = ($scope[0][.parent | key($c)] // $unknown)
+      | .former_why = ([former | $scope[0][key($c)]][0] // $unknown))' "$work/raw.json" > "$work/diff.json"
 
 # Counts the Kustomizations left out: <count> <what>
 left() {
@@ -205,13 +215,15 @@ jq --argjson maxfields "$MAX_FIELDS" '
   def moved_from: .producerChange.from | select((.kind // "") != "");
   # flate 0.8.1+ prints an object that changes producer once, under the new one: the old
   # one gets an entry too, after its own changes, which give the group its path and reason
-  .changes | . + [.[] | .producerChange.to as $to | moved_from
-      | {parent: ., status: "moved", to: ($to | if (.kind // "") != "" then producer else "" end),
-         why: {why: "", source: ""}}]
+  .changes | . + [.[] | .producerChange.to as $to | .former_why as $why | .cluster as $cluster | moved_from
+      | {parent: (.path = (.path // "" | if . != "" then . else $why.path // "" end)), $cluster, status: "moved",
+         to: ($to | if (.kind // "") != "" then producer else "" end), $why}]
   # The entry path of the cluster is a producer without kind nor name
-  | group_by([.parent.kind // "", .parent.namespace, .parent.name]) | map({
+  | group_by([.parent.kind // "", .cluster, .parent.namespace, .parent.name]) | map({
       kind: (.[0].parent.kind // "" | if . != "" then . else "Entry path" end),
-      id: (.[0].parent | if (.kind // "") != "" then id elif (.path // "") != "" then .path else "." end),
+      id: (.[0].cluster as $cluster | .[0].parent
+        | if (.kind // "") != "" then id + (if $cluster != "" then " (\($cluster))" else "" end)
+          elif (.path // "") != "" then .path else "." end),
       path: (.[0].parent.path // ""),
       why: .[0].why,
       moved_in: map(select(.status == "changed") | moved_from) | length,
@@ -327,7 +339,7 @@ jq -r -L "$lib" --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$
     "",
     (if .suppressed != [] then
       "| Producer | Side | Objects | Reason |", "|---|---|---|---|",
-      (.suppressed[] | "| `\(.parent | id)` | \(.side | side) | \(.count) | \(.reason // "" | code_span | esc) |"),
+      (.suppressed[] | "| `\(.parent | id)\(if .cluster != "" then " (\(.cluster))" else "" end)` | \(.side | side) | \(.count) | \(.reason // "" | code_span | esc) |"),
       ""
     else empty end)
   else empty end),
