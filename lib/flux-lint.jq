@@ -205,14 +205,32 @@ def removal_risk:
   elif collects then "deleting it deletes every object it applied"
   else "" end;
 
-# Whether the old producer of a moved object leaves it alone once the new one, of kind $to,
-# applied it. Each controller checks its own marks on the object: another one of its kind
-# replaces them, and flux-operator removes those of the two others (F6, F8, F9). A Helm
-# upgrade checks none, only an uninstall does (H1, H5)
-def taken_over($idx; $to): .parent as $p
-  | if $p.kind == "HelmRelease" then ($to | IN("HelmRelease", "ResourceSet"))
-      and $idx.HelmRelease[lint_key(.cluster; $p.namespace; $p.name)].status == "removed"
-    elif $p.kind == "ResourceSet" then $to == "ResourceSet"
+# The Helm release of the HelmRelease on a side of a change: its name and its namespace (H5)
+def helm_release($side): .[$side].spec as $spec | ($spec.targetNamespace // "") as $target
+  | [if ($spec.releaseName // "") != "" then $spec.releaseName elif $target != "" then "\($target)-\(.name)" else .name end,
+     if $target != "" then $target else .namespace end];
+
+# Whether the new producer of a moved object does not touch the one it finds in the cluster:
+# the labels and the annotations there still name the old one (F8, F9)
+def skipped: .parent.kind as $to | [.new] as $new
+  | if $to == "HelmRelease" then false
+    elif $to == "ResourceSet" then flux_set($new; "fluxcd.controlplane.io/reconcile"; "disabled")
+    else flux_set($new; "kustomize.toolkit.fluxcd.io/ssa"; "IfNotPresent")
+      or flux_set($new; "kustomize.toolkit.fluxcd.io/ssa"; "Ignore")
+      or flux_set($new; "kustomize.toolkit.fluxcd.io/reconcile"; "disabled") end;
+
+# Whether the old producer of a moved object leaves it alone once the new one, that of the
+# added change $new, applied it. Each controller checks its own marks on the object: another
+# one of its kind replaces them, and flux-operator removes those of the two others (F6, F8,
+# F9). A Helm upgrade checks none; an uninstall checks the name of the release, which a
+# renamed HelmRelease can keep (H1, H5)
+def taken_over($idx; $new): $new.parent.kind as $to
+  | def helmrelease: $idx.HelmRelease[lint_key(.cluster; .parent.namespace; .parent.name)];
+    if $new | skipped then false
+    elif .parent.kind == "HelmRelease" then helmrelease as $old
+      | $old.status == "removed" and ($to == "ResourceSet" or ($to == "HelmRelease"
+          and ($old | helm_release("old")) != ($new | helmrelease | helm_release("new"))))
+    elif .parent.kind == "ResourceSet" then $to == "ResourceSet"
     else $to != "HelmRelease" end;
 
 # What can happen to a removed object that another producer, .to, now renders. With an unknown
@@ -235,7 +253,7 @@ def removals($ctx; $kinds):
   | (reduce ($ctx.changes[] | select(.status == "added")) as $c ({}; . + {($c | object_key): $c})) as $added
   | [$ctx.changes[] | select(.status == "removed" and (.old | type) == "object")
       | .fate = fate($idx) | $added[object_key] as $new
-      | if $new != null then .to = ($new | lint_parent) | .taken = taken_over($idx; $new.parent.kind) else . end] as $removed
+      | if $new != null then .to = ($new | lint_parent) | .taken = taken_over($idx; $new) else . end] as $removed
   # A Flux producer that moves takes its objects along, which the diff does not show: flagged
   # whatever the kinds, unless none is
   | ($removed[] | select((.fate | IN("deleted", ""))

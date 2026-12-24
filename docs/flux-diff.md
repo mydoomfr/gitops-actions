@@ -116,7 +116,7 @@ above:
 
 | Rule | Removal |
 |---|---|
-| `removed` | Flux deletes an object of a `removal-kinds` kind: a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders it. An object moving to another producer is flagged too: the old one may delete it before the new one applies it, and in some moves, such as out of a HelmRelease that stays, even after. So is a Kustomization, HelmRelease or ResourceSet that moves, unless `removal-kinds` is empty: its deletion takes every object it applied |
+| `removed` | Flux deletes an object of a `removal-kinds` kind: a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders it. An object moving to another producer is flagged too: the old one may delete it before the new one applies it, and in some moves, such as out of a HelmRelease that stays, or to one renamed with the same `releaseName`, even after. So is a Kustomization, HelmRelease or ResourceSet that moves, unless `removal-kinds` is empty: its deletion takes every object it applied |
 | `not-pruned` | A Kustomization that does not prune, or removed with `deletionPolicy: Orphan`, leaves the objects it no longer renders in the cluster, unmanaged: one warning per Kustomization, whatever their kind |
 
 By default, `removal-kinds` lists the kinds whose deletion takes more with it:

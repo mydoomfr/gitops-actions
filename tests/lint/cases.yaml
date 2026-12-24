@@ -919,17 +919,32 @@
     - {kind: PersistentVolumeClaim, name: chart-to-ks, parent: HelmRelease/old, old: {}}
     - {kind: PersistentVolumeClaim, name: chart-to-ks, new: {}}
     - {kind: PersistentVolumeClaim, name: chart-to-chart, parent: HelmRelease/new, from: HelmRelease/old, old: {}, new: {}}
+    - {kind: HelmRelease, name: new, new: {}}
     - {kind: HelmRelease, name: renamed, old: {}}
     - {kind: PersistentVolumeClaim, name: renamed, parent: HelmRelease/new, from: HelmRelease/renamed, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: skipped, parent: Kustomization/other, from: Kustomization/apps, old: {},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/ssa: IfNotPresent}}}}
+    - {kind: PersistentVolumeClaim, name: ignored, parent: Kustomization/other, from: Kustomization/apps, old: {},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/ssa: Ignore}}}}
+    - {kind: PersistentVolumeClaim, name: skipped-to-entry, parent: '', from: Kustomization/apps, to: '', old: {},
+       new: {metadata: {annotations: {kustomize.toolkit.fluxcd.io/reconcile: disabled}}}}
     - {kind: PersistentVolumeClaim, name: set-to-set, from: ResourceSet/a, to: ResourceSet/b, old: {}, new: {}}
+    - {kind: PersistentVolumeClaim, name: skipped-by-set, from: ResourceSet/a, to: ResourceSet/b, old: {},
+       new: {metadata: {annotations: {fluxcd.controlplane.io/reconcile: disabled}}}}
+    - {kind: PersistentVolumeClaim, name: uninstalled-to-set, from: HelmRelease/renamed, to: ResourceSet/b, old: {}, new: {}}
     - {kind: PersistentVolumeClaim, name: uninstalled-to-ks, parent: HelmRelease/renamed, old: {}}
     - {kind: PersistentVolumeClaim, name: uninstalled-to-ks, new: {}}
   expect:
     - 'removed PersistentVolumeClaim apps/chart-to-chart (HelmRelease flux-system/old): moves to `HelmRelease flux-system/new`, but `HelmRelease flux-system/old` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
     - 'removed PersistentVolumeClaim apps/chart-to-ks (HelmRelease flux-system/old): moves to `Kustomization flux-system/apps`, but `HelmRelease flux-system/old` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/ignored (Kustomization flux-system/apps): moves to `Kustomization flux-system/other`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
     - 'removed PersistentVolumeClaim apps/ks-to-chart (Kustomization flux-system/apps): moves to `HelmRelease flux-system/new`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
     - 'removed PersistentVolumeClaim apps/renamed (HelmRelease flux-system/renamed): moves to `HelmRelease flux-system/new`, deleted and recreated if `HelmRelease flux-system/renamed` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
     - 'removed PersistentVolumeClaim apps/set-to-set (ResourceSet flux-system/a): moves to `ResourceSet flux-system/b`, deleted and recreated if `ResourceSet flux-system/a` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/skipped (Kustomization flux-system/apps): moves to `Kustomization flux-system/other`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/skipped-by-set (ResourceSet flux-system/a): moves to `ResourceSet flux-system/b`, but `ResourceSet flux-system/a` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/uninstalled-to-set (HelmRelease flux-system/renamed): moves to `ResourceSet flux-system/b`, deleted and recreated if `HelmRelease flux-system/renamed` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/skipped-to-entry (Kustomization flux-system/apps): moves to `Kustomization applying the entry path`, but `Kustomization flux-system/apps` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
     - 'removed PersistentVolumeClaim apps/uninstalled-to-ks (HelmRelease flux-system/renamed): moves to `Kustomization flux-system/apps`, but `HelmRelease flux-system/renamed` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
 
 - name: a removed Kustomization that does not prune deletes nothing, whatever removes it
@@ -940,6 +955,25 @@
     - {kind: PersistentVolumeClaim, name: left, parent: Kustomization/self, old: {}}
   expect:
     - 'not-pruned 2 objects (Kustomization flux-system/self): removed from git but left in the cluster, where nothing manages them any more'
+
+- name: a HelmRelease renamed with the same Helm release uninstalls what the new one applied
+  refs: [H5]
+  prune: {apps: true}
+  changes:
+    - {kind: HelmRelease, name: db, old: {spec: {releaseName: pg}}}
+    - {kind: HelmRelease, name: postgres, new: {spec: {releaseName: pg}}}
+    - {kind: PersistentVolumeClaim, name: same-name, parent: HelmRelease/postgres, from: HelmRelease/db, old: {}, new: {}}
+    # The name and the namespace Helm derives from targetNamespace
+    - {kind: HelmRelease, name: web, old: {spec: {targetNamespace: apps}}}
+    - {kind: HelmRelease, name: apps-web, new: {spec: {releaseName: apps-web, targetNamespace: apps}}}
+    - {kind: PersistentVolumeClaim, name: derived-name, parent: HelmRelease/apps-web, from: HelmRelease/web, old: {}, new: {}}
+    - {kind: HelmRelease, name: a, old: {spec: {releaseName: x}}}
+    - {kind: HelmRelease, name: b, new: {spec: {releaseName: x, targetNamespace: apps}}}
+    - {kind: PersistentVolumeClaim, name: other-namespace, parent: HelmRelease/b, from: HelmRelease/a, old: {}, new: {}}
+  expect:
+    - 'removed PersistentVolumeClaim apps/derived-name (HelmRelease flux-system/web): moves to `HelmRelease flux-system/apps-web`, but `HelmRelease flux-system/web` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/other-namespace (HelmRelease flux-system/a): moves to `HelmRelease flux-system/b`, deleted and recreated if `HelmRelease flux-system/a` reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
+    - 'removed PersistentVolumeClaim apps/same-name (HelmRelease flux-system/db): moves to `HelmRelease flux-system/postgres`, but `HelmRelease flux-system/db` can delete it whichever reconciles first: deleting the claim can delete its data, depending on the `reclaimPolicy` of its volume'
 
 - name: Helm never deletes a hook a chart drops
   refs: [H4]
