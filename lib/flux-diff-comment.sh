@@ -269,7 +269,7 @@ jq -r --arg sha "${HEAD_SHA::7}" --arg run "$RUN_URL" --arg partial "$PARTIAL" \
   def why: {
     "immutable-field": "the API server refuses to update these fields in place, so the reconciliation fails until the object is deleted and recreated, which Flux does when `force` is enabled",
     "pvc-shrink": "the API server refuses to lower the storage request of a PersistentVolumeClaim, so the reconciliation fails; Flux `force` would recreate the claim, which can delete its data",
-    "removed": "Flux deletes what a HelmRelease or a pruning Kustomization no longer renders, even an object moving to another one when the old one reconciles first, and deleting these objects takes more with them",
+    "removed": "Flux deletes what a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders, even an object another one now renders when the old one deletes it first, and deleting these objects takes more with them",
     "not-pruned": "a Kustomization that does not prune, or removed with `deletionPolicy: Orphan`, leaves in the cluster what it no longer renders, and the pull request diff reads as if it were deleted",
     "privileged": "a privileged container gets every capability and the devices of the node, as root on it",
     "replicas-zero": "a workload with no replica runs no pod, a one-line change in the diff",

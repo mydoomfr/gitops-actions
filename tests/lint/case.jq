@@ -6,21 +6,22 @@ def case_api: {StatefulSet: "apps/v1", Deployment: "apps/v1", DaemonSet: "apps/v
   Kustomization: "kustomize.toolkit.fluxcd.io/v1", HelmRelease: "helm.toolkit.fluxcd.io/v2",
   ResourceSet: "fluxcd.controlplane.io/v1", CronJob: "batch/v1", OCIRepository: "source.toolkit.fluxcd.io/v1", GitRepository: "source.toolkit.fluxcd.io/v1"}[.] // "v1";
 
+# A producer as flate prints it, from "Kind/name", or "" for the entry path of the cluster
+def case_producer: split("/") | if length > 1 then {kind: .[0], namespace: "flux-system", name: .[1], path: ""}
+  else {kind: "", name: "", path: "clusters/a"} end;
+
 def case_change:
-  (.parent // "Kustomization/apps" | split("/")) as $p
-  | {name: "x",
-     namespace: (if .kind | IN("Namespace", "CustomResourceDefinition", "ClusterRoleBinding") then ""
-       elif .kind | IN("Kustomization", "HelmRelease", "ResourceSet") then "flux-system" else "apps" end),
-     apiVersion: (.kind | case_api), cluster: "", old: null, new: null}
+  {name: "x",
+   namespace: (if .kind | IN("Namespace", "CustomResourceDefinition", "ClusterRoleBinding") then ""
+     elif .kind | IN("Kustomization", "HelmRelease", "ResourceSet") then "flux-system" else "apps" end),
+   apiVersion: (.kind | case_api), cluster: "", old: null, new: null}
   + .
-  + {parent: {kind: $p[0], namespace: "flux-system", name: $p[1]}}
+  + {parent: (.parent // "Kustomization/apps" | case_producer)}
   | .status = (if .old == null then "added" elif .new == null then "removed" else "changed" end)
-  # from, to: the producers of an object flate 0.8.1+ reports as moved, "" for none; to is
-  # the parent unless set
+  # from, to: the producers of an object flate 0.8.1+ reports as moved; to is the parent
+  # unless set, as for a ResourceSet, whose parent is the enclosing Kustomization
   | if has("from") then
-      def producer: split("/") | {group: "", kind: (.[0] // ""), namespace: (if length > 1 then "flux-system" else "" end), name: (.[1] // ""), path: ""};
-      .producerChange = {from: (.from | producer), to: (.to // "\(.parent.kind)/\(.parent.name)" | producer)}
-      | if .to == "" then .parent = {group: "", kind: "", namespace: "", name: "", path: ""} else . end
+      .producerChange = {from: (.from | case_producer), to: (.to // "\(.parent.kind)/\(.parent.name)" | case_producer)}
       | del(.from, .to)
     else . end;
 

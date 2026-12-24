@@ -4,9 +4,11 @@
 # Each rule rests on a row of tests/lint/SEMANTICS.md, named in its comment.
 
 def lint_id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
-# The producer of a change, with its cluster when flate reports one
+# The producer of a change, with its cluster when flate reports one. flate gives the entry
+# path of the cluster no kind: a Kustomization it does not see applies it
 def cluster_suffix: if (.cluster // "") | IN("", ".") | not then " (\(.cluster))" else "" end;
-def lint_parent: "\(.parent.kind) \(.parent | lint_id)\(cluster_suffix)";
+def lint_parent: (.parent | if (.kind // "") != "" then "\(.kind) \(lint_id)"
+  else "Kustomization applying \(if (.path // "") != "" then .path else "the entry path" end)" end) + cluster_suffix;
 
 # API group of a change, "" for the core group: a custom resource may reuse a core kind
 def lint_group: [.apiVersion, .new.apiVersion, .old.apiVersion | strings | select(. != "")][0] // ""
@@ -71,10 +73,11 @@ def immutable:
     and all(.old.spec, .new.spec; type | IN("object", "null")))
   | defaulted
   | is(""; ["PersistentVolumeClaim"]) as $pvc
-  # kustomize-controller reads it on the manifest or on the object in the cluster;
-  # helm-controller never recreates (F1, F2)
-  | (if .parent.kind != "Kustomization"
-      or (flux_set([.new, .old]; "kustomize.toolkit.fluxcd.io/force"; "enabled") | not) then ""
+  # Read on the manifest or on the object in the cluster, under the annotation of the
+  # controller; helm-controller never recreates (F1, F2, F9)
+  | ({Kustomization: "kustomize.toolkit.fluxcd.io/force", "": "kustomize.toolkit.fluxcd.io/force",
+      ResourceSet: "fluxcd.controlplane.io/force"}[.parent.kind // ""]) as $annotation
+  | (if $annotation == null or (flux_set([.new, .old]; $annotation; "enabled") | not) then ""
     elif $pvc then " (Flux `force` enabled: recreating the claim can delete its data)"
     elif is("apps"; ["StatefulSet"]) and .new.spec.persistentVolumeClaimRetentionPolicy.whenDeleted == "Delete"
       then " (Flux `force` enabled: recreating it deletes its PersistentVolumeClaims, `whenDeleted: Delete`)"
@@ -133,66 +136,59 @@ def lint_key($cluster; $namespace; $name): [$cluster // "", $namespace // "", $n
 def lint_index($ctx):
   def objects($kind; $group): reduce ($ctx.changes[] | select(.kind == $kind and lint_group == $group)) as $c
     ({}; . + {(lint_key($c.cluster; $c.namespace; $c.name)): $c});
-  {ks: objects("Kustomization"; "kustomize.toolkit.fluxcd.io"),
-   hr: objects("HelmRelease"; "helm.toolkit.fluxcd.io"),
-   rs: objects("ResourceSet"; "fluxcd.controlplane.io"),
+  {Kustomization: objects("Kustomization"; "kustomize.toolkit.fluxcd.io"),
+   HelmRelease: objects("HelmRelease"; "helm.toolkit.fluxcd.io"),
+   ResourceSet: objects("ResourceSet"; "fluxcd.controlplane.io"),
    prune: (reduce ($ctx.kustomizations // [] | .[]) as $k ({}; . + {(lint_key($k.cluster; $k.namespace; $k.name)): $k.prune}))};
 
-# Whether deleting a Kustomization, a removed object, deletes what it applied (F5)
-def collects: (.old.spec.deletionPolicy // "") as $policy
-  | if .old.spec.suspend == true or $policy == "Orphan" then false
-    elif $policy | IN("Delete", "WaitForTermination") then true
-    else .old.spec.prune == true end;
+# Whether deleting a removed object deletes what it applied: a HelmRelease (F7), a ResourceSet
+# (F9) or a Kustomization by its settings (F5), none of them once suspended
+def collects:
+  if .old.spec.suspend == true then false
+  elif is("kustomize.toolkit.fluxcd.io"; ["Kustomization"]) then (.old.spec.deletionPolicy // "") as $policy
+    | ($policy | IN("Delete", "WaitForTermination")) or ($policy != "Orphan" and .old.spec.prune == true)
+  else is("helm.toolkit.fluxcd.io"; ["HelmRelease"]) or is("fluxcd.controlplane.io"; ["ResourceSet"]) end;
 
 # What Flux does on merge with a removed object, from its producer:
 #   deleted   a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders it
 #   orphaned  a Kustomization that does not prune, or removed with `deletionPolicy: Orphan`
 #   kept      an annotation keeps it, or its producer stays in the cluster and keeps it
-#   ""        the prune setting of a Kustomization is unknown, or a removed Kustomization
-#             renders itself, as the entry of a cluster can: nothing tells what deletes it
+#   ""        the prune setting of a Kustomization is unknown, as is the one that applies the
+#             entry path; or a removed Kustomization renders itself, as the entry of a
+#             cluster can: nothing tells what deletes it
 # $seen: the producers already walked up, which such a loop would repeat without end
 def fate($idx; $seen):
   .old.metadata.annotations as $a
   | lint_key(.cluster; .parent.namespace; .parent.name) as $k
   | ($seen + [.parent.kind + $k]) as $up
+  | $idx[.parent.kind // ""][$k] as $obj
   | if .parent.kind + $k | IN($seen[]) then ""
-    elif .parent.kind == "HelmRelease" then
-      if ($a["helm.sh/resource-policy"] // "") == "keep" then "kept"
-      # helm-controller uninstalls a deleted HelmRelease; one left in the cluster keeps its
-      # release, whatever its render here says
-      elif $idx.hr[$k].status != "removed" then "deleted"
-      else ($idx.hr[$k] | fate($idx; $up)) | if . == "deleted" or . == "" then . else "kept" end end
-    # flux-operator always collects what a ResourceSet no longer renders, there is no prune
-    # setting but an annotation on the object (F9)
-    elif .parent.kind == "ResourceSet" then
-      if flux_set([.old]; "fluxcd.controlplane.io/prune"; "disabled") then "kept"
-      elif $idx.rs[$k].status != "removed" then "deleted"
-      else ($idx.rs[$k] | fate($idx; $up)) | if . == "deleted" or . == "" then . else "kept" end end
+    # Settings read on the object in the cluster, not on the manifest that removes it (F3, F9, H2)
+    elif (if .parent.kind == "HelmRelease" then $a["helm.sh/resource-policy"] == "keep"
+        elif .parent.kind == "ResourceSet" then flux_set([.old]; "fluxcd.controlplane.io/prune"; "disabled")
+        else flux_set([.old]; "kustomize.toolkit.fluxcd.io/prune"; "disabled")
+          or flux_set([.old]; "kustomize.toolkit.fluxcd.io/reconcile"; "disabled")
+          or flux_set([.old]; "kustomize.toolkit.fluxcd.io/ssa"; "Ignore") end) then "kept"
+    # The deletion of the producer collects what it applied. Left in the cluster, it keeps its
+    # objects, whatever its render here says
+    elif $obj.status == "removed" then
+      ($obj | fate($idx; $up)) as $own
+      | if $own | IN("deleted", "") | not then "kept"
+        elif $obj | collects then $own else "orphaned" end
+    # Helm and flux-operator always delete what is no longer rendered (H1, F9)
+    elif .parent.kind | IN("HelmRelease", "ResourceSet") then "deleted"
     elif .parent.kind != "Kustomization" then ""
-    # Settings read on the object in the cluster, not on the manifest that removes it (F3)
-    elif flux_set([.old]; "kustomize.toolkit.fluxcd.io/prune"; "disabled")
-      or flux_set([.old]; "kustomize.toolkit.fluxcd.io/reconcile"; "disabled")
-      or flux_set([.old]; "kustomize.toolkit.fluxcd.io/ssa"; "Ignore") then "kept"
-    else $idx.ks[$k] as $obj
-      | if $obj.status == "removed" then
-          # Its deletion collects what it applied. Left in the cluster, it keeps applying its
-          # path, or fails to find it: nothing is deleted
-          ($obj | fate($idx; $up)) as $own
-          | if $own == "" then ""
-            elif $own != "deleted" then "kept"
-            elif $obj | collects then "deleted" else "orphaned" end
-        else
-          # `flate get ks` names no cluster when the pull request tree keeps only one, while
-          # the diff still names both sides. `//` would skip a false prune
-          ([$idx.prune[$k], $idx.prune[lint_key(""; .parent.namespace; .parent.name)], ($obj.new.spec.prune | booleans)]
-            | map(booleans) | .[0]) as $prune
-          | if $prune == true then "deleted" elif $prune == false then "orphaned" else "" end
-        end
+    else
+      # `flate get ks` names no cluster when the pull request tree keeps only one, while
+      # the diff still names both sides. `//` would skip a false prune
+      ([$idx.prune[$k], $idx.prune[lint_key(""; .parent.namespace; .parent.name)], ($obj.new.spec.prune | booleans)]
+        | map(booleans) | .[0]) as $prune
+      | if $prune == true then "deleted" elif $prune == false then "orphaned" else "" end
     end;
 def fate($idx): fate($idx; []);
 
 def removal_kinds: ["StatefulSet", "PersistentVolumeClaim", "Namespace", "CustomResourceDefinition", "NetworkPolicy"];
-# Why deleting an object of one of removal_kinds matters, "" for another API group
+# Why deleting an object matters, "" for a kind neither in removal_kinds nor a Flux producer
 def removal_risk:
   if is("apps"; ["StatefulSet"]) then
     if .old.spec.persistentVolumeClaimRetentionPolicy.whenDeleted == "Delete"
@@ -204,28 +200,52 @@ def removal_risk:
     "deleting the definition deletes every `\(.old.spec.names.kind // "custom resource")` in the cluster"
     + if .parent.kind == "HelmRelease" then ", unless the chart ships it in `crds/`, which Helm never deletes" else "" end
   elif is("networking.k8s.io"; ["NetworkPolicy"]) then "traffic it denied can then be allowed"
+  elif collects then "deleting it deletes every object it applied"
   else "" end;
+
+# Whether the old producer of a moved object leaves it alone once the new one, of kind $to,
+# applied it. Each controller checks its own marks on the object: another one of its kind
+# replaces them, and flux-operator removes those of the two others (F6, F8, F9). A Helm
+# upgrade checks none, only an uninstall does (H1, H5)
+def taken_over($idx; $to): .parent as $p
+  | if $p.kind == "HelmRelease" then ($to | IN("HelmRelease", "ResourceSet"))
+      and $idx.HelmRelease[lint_key(.cluster; $p.namespace; $p.name)].status == "removed"
+    elif $p.kind == "ResourceSet" then $to == "ResourceSet"
+    else $to != "HelmRelease" end;
+
+# What can happen to a removed object that another producer, .to, now renders. With an unknown
+# fate, the prune setting is that of the old Kustomization, or of the one that removes the
+# old HelmRelease or ResourceSet
+def moved_detail: "`\(lint_parent)`" as $from
+  | (.fate == "") as $hedge | (.parent.kind | IN("HelmRelease", "ResourceSet")) as $nested
+  | "moves to `\(.to)`, " + if .taken then "deleted and recreated if "
+      + if $hedge and $nested then "its Kustomization prunes \($from) first"
+        else "\($from) reconciles first" + if $hedge then " and prunes" else "" end end
+    else "but \($from) can delete it whichever reconciles first"
+      + if $hedge | not then "" elif $nested then ", if its Kustomization prunes it" else ", if it prunes" end end;
 
 # Removed objects: a risky kind deleted on merge, and what a Kustomization leaves behind
 # without pruning, one warning per Kustomization. An object another producer now renders
-# moves, but the old one may delete it before the new one applies it: they reconcile in
-# no set order. $kinds: the kinds worth a warning when deleted
+# moves, but the old one may delete it before the new one applies it, they reconcile in
+# no set order, or even after. $kinds: the kinds worth a warning when deleted
 def removals($ctx; $kinds):
   lint_index($ctx) as $idx
-  | (reduce ($ctx.changes[] | select(.status == "added")) as $c ({}; . + {($c | object_key): ($c | lint_parent)})) as $added
+  | (reduce ($ctx.changes[] | select(.status == "added")) as $c ({}; . + {($c | object_key): $c})) as $added
   | [$ctx.changes[] | select(.status == "removed" and (.old | type) == "object")
-      | . + {fate: fate($idx), to: $added[object_key]}] as $removed
-  | ($removed[] | select((.fate | IN("deleted", "")) and (.kind | IN($kinds[])))
+      | .fate = fate($idx) | $added[object_key] as $new
+      | if $new != null then .to = ($new | lint_parent) | .taken = taken_over($idx; $new.parent.kind) else . end] as $removed
+  # A Flux producer that moves takes its objects along, which the diff does not show: flagged
+  # whatever the kinds, unless none is
+  | ($removed[] | select((.fate | IN("deleted", ""))
+        and ((.kind | IN($kinds[])) or ($kinds != [] and .to != null and collects)))
       # A custom resource reusing one of these kinds is not what the warning describes
       | select(removal_risk != "" or (.kind | IN(removal_kinds[]) | not))
       | {resource: "\(.kind) \(lint_id)", parent: lint_parent, rule: "removed",
-         detail: ((if .to != null then "moves to `\(.to)`, deleted and recreated if "
-             + (if .fate == "" and .parent.kind != "Kustomization" then "its Kustomization prunes `\(lint_parent)` first"
-                else "`\(lint_parent)` reconciles first" + (if .fate == "" then " and prunes" else "" end) end)
+         detail: ((if .to != null then moved_detail
            elif .fate == "" then "deleted on merge if the Kustomization prunes" else "deleted on merge" end)
            + (removal_risk | if . != "" then ": \(.)" else "" end))}),
     # flate can print the removal of a Kustomization without the objects it applied: Flux
-    # deletes them all the same (D2). One moving to another producer keeps them
+    # deletes them all the same (D2)
     (($removed | map({(lint_parent): true}) | add // {}) as $listed
       | $removed[] | select($kinds != [] and .to == null and is("kustomize.toolkit.fluxcd.io"; ["Kustomization"]))
       | select((.fate | IN("deleted", "")) and collects
@@ -278,21 +298,26 @@ def transitions($removed):
       | "`\(.new.roleRef.kind) \(.new.roleRef.name)` cluster-wide to \($granted | map("`\(.)`") | join(", "))" as $what
       | $at + {rule: "rbac-widened", detail: (if $before == [] then "grants \($what)" else "now also grants \($what)" end)});
 
+# The producer on each side, as the rules read it.
 # flate 0.8.1+ pairs an object that changes producer into one change, its producers in
-# producerChange (D1). Split it into the removal and the addition 0.8.0 printed, which the
-# rules read: a move keeps its warning (F6, F8). Without a producer on one side, the object
-# is applied by the entry path of the cluster, whose owner flate does not know: the change
-# stays whole, neither side can be told deleted
-def split_moves: .changes |= map(
-  if .status == "changed" and (.producerChange.from.kind // "") != "" and (.producerChange.to.kind // "") != "" then
-    # parent is the enclosing Kustomization of what a ResourceSet applies: read both producers
-    .producerChange as {$from, $to} | del(.producerChange)
-    | (.status = "removed" | .new = null | .parent = $from), (.status = "added" | .old = null | .parent = $to)
-  else . end);
+# producerChange (D1): split it into the removal and the addition 0.8.0 printed.
+# An object a ResourceSet applies has the enclosing Kustomization as its parent, which never
+# deletes it: read the ResourceSet in the labels flate stamps on it (D3)
+def producers:
+  def resourceset($side): (.[$side].metadata.labels | objects // {}) as $l
+    | if .parent.kind == "Kustomization" and $l["kustomize.toolkit.fluxcd.io/name"] == null
+        and ($l["resourceset.fluxcd.controlplane.io/name"] | type) == "string"
+      then .parent = {kind: "ResourceSet", name: $l["resourceset.fluxcd.controlplane.io/name"],
+        namespace: $l["resourceset.fluxcd.controlplane.io/namespace"]} else . end;
+  .changes |= map(
+    if .producerChange != null then
+      .producerChange as {$from, $to} | del(.producerChange)
+      | (.status = "removed" | .new = null | .parent = $from), (.status = "added" | .old = null | .parent = $to)
+    elif .status == "removed" then resourceset("old") else resourceset("new") end);
 
 # lint: .removal_kinds overrides the kinds flagged when deleted
 def lint:
-  split_moves as $ctx
+  producers as $ctx
   | $ctx
   | (reduce (.changes[] | select(.status == "removed")) as $r ({}; . + {($r | object_key): $r})) as $removed
   # An added object that another producer removes has moved: it is updated in place, so it

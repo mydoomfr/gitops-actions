@@ -89,9 +89,10 @@ warns. A warning names the producer, and its cluster when flate reports one.
 Some warnings carry a note:
 
 - an object with `kustomize.toolkit.fluxcd.io/force: enabled`, as a label or an
-  annotation, in git or on the object in the cluster, under a Kustomization, is recreated
-  by Flux; recreating a PersistentVolumeClaim can delete its
-  data, and recreating a StatefulSet with `whenDeleted: Delete` deletes its claims;
+  annotation, in git or on the object in the cluster, under a Kustomization, or
+  `fluxcd.controlplane.io/force: enabled` under a ResourceSet, is recreated by Flux;
+  recreating a PersistentVolumeClaim can delete its data, and recreating a StatefulSet
+  with `whenDeleted: Delete` deletes its claims;
 - a Job whose version in the cluster sets `ttlSecondsAfterFinished` fails until it
   finishes and its TTL expires: Flux then creates the new one.
 
@@ -107,7 +108,7 @@ above:
 
 | Rule | Removal |
 |---|---|
-| `removed` | Flux deletes an object of a `removal-kinds` kind: a HelmRelease or a pruning Kustomization no longer renders it. An object moving to another producer is flagged too: whichever reconciles first wins, and the old one may delete it before the new one applies it |
+| `removed` | Flux deletes an object of a `removal-kinds` kind: a HelmRelease, a ResourceSet or a pruning Kustomization no longer renders it. An object moving to another producer is flagged too: the old one may delete it before the new one applies it, and in some moves, such as out of a HelmRelease that stays, even after. So is a Kustomization, HelmRelease or ResourceSet that moves, unless `removal-kinds` is empty: its deletion takes every object it applied |
 | `not-pruned` | A Kustomization that does not prune, or removed with `deletionPolicy: Orphan`, leaves the objects it no longer renders in the cluster, unmanaged: one warning per Kustomization, whatever their kind |
 
 By default, `removal-kinds` lists the kinds whose deletion takes more with it:
@@ -132,25 +133,30 @@ warnings:
 ```
 
 An object that moves is diffed once, under its new producer, `(moved from …)` in the
-diff header; the row of the old one says how many objects moved out.
+diff header; the row of the old one says how many objects moved out. An object rendered by
+two Kustomizations that one of them stops rendering may not be listed at all: flate keeps
+one producer for each object.
 
 The `prune` setting of each Kustomization is read with an extra `flate get ks`, only
-when a Kustomization removes an object or loses it to another producer; for a Kustomization it cannot list, the warning
-says the object is deleted only if the Kustomization prunes. Not flagged:
+when a Kustomization removes an object or loses it to another producer; for a Kustomization
+it cannot list, or the one that applies the cluster path itself, the warning says the
+object is deleted only if the Kustomization prunes. Not flagged:
 
 - an object kept by `kustomize.toolkit.fluxcd.io/prune: disabled`, `reconcile: disabled`,
-  `ssa: Ignore` or `helm.sh/resource-policy: keep`, already set on the object in the
-  cluster: Flux reads it there, so adding it in the commit that removes the object does
-  not protect it;
+  `ssa: Ignore`, `helm.sh/resource-policy: keep` or, in a ResourceSet,
+  `fluxcd.controlplane.io/prune: disabled`, already set on the object in the cluster:
+  Flux reads it there, so adding it in the commit that removes the object does not
+  protect it;
 - a custom resource reusing one of the default kinds, such as an OpenKruise StatefulSet;
 - a CRD a chart drops, with the default `helmrelease-skip-kinds`, which leaves CRDs out
   of the HelmRelease diff.
 
-When a whole Kustomization or HelmRelease is removed, what happens to its objects
-depends on whether its own producer deletes it. Deleted, a Kustomization collects them
-by its `deletionPolicy` and `prune`, and a HelmRelease uninstalls them. Left in the
-cluster, it keeps them, and nothing is flagged. With `kustomizations: none`, a removed
-HelmRelease is not in the diff, and its objects are reported as deleted.
+When a whole Kustomization, HelmRelease or ResourceSet is removed, what happens to its
+objects depends on whether its own producer deletes it. Deleted, a Kustomization collects
+them by its `deletionPolicy` and `prune`, a HelmRelease uninstalls them, a ResourceSet
+deletes them; a suspended one leaves them. Left in the cluster, it keeps them, and nothing
+is flagged. With `kustomizations: none`, a removed HelmRelease is not in the diff, and its
+objects are reported as deleted.
 
 flate can list a removed Kustomization without its objects, for example when its file only
 moves out of the cluster path, or to another cluster of the repository. The Kustomization

@@ -226,10 +226,14 @@ echo "# flux-lint cases"
 # too many fails as well as one missing
 mkdir "$work/lint" && cd "$work/lint"
 yq -o json "$root/tests/lint/cases.yaml" > cases.json
-jq -L "$lib" -L "$root/tests/lint" -c 'include "flux-lint"; include "case";
+# Bounded: a rule that loops on a cycle of producers must fail the suite, not hang it
+if ! (ulimit -t 20; jq --unbuffered -L "$lib" -L "$root/tests/lint" -c 'include "flux-lint"; include "case";
   .[] | {name,
     got: ([case_input | lint[] | case_line] + if has("routine") then ["routine: \(case_input | routine)"] else [] end | sort),
-    expect: (.expect + if has("routine") then ["routine: \(.routine)"] else [] end | sort)}' cases.json > results.json
+    expect: (.expect + if has("routine") then ["routine: \(.routine)"] else [] end | sort)}' cases.json) > results.json; then
+  echo "FAIL the lint stops on the case after $(tail -n 1 results.json | jq -c .name)"
+  failures=$((failures + 1))
+fi
 while read -r result; do
   name=$(jq -r .name <<< "$result")
   if jq -e '.got == .expect' <<< "$result" > /dev/null; then
@@ -365,6 +369,17 @@ check "shows what a move changes, or that it changes nothing" bash -c \
   grep -qxF -- "=== PersistentVolumeClaim apps/same (moved from Kustomization flux-system/apps): same manifest" comment.md'
 check "warns about a move flate pairs" grep -qF \
   '| `PersistentVolumeClaim apps/same` | `Kustomization flux-system/apps` | `removed` | moves to `Kustomization flux-system/new`, deleted and recreated if `Kustomization flux-system/apps` reconciles first: ' comment.md
+# Plain objects wrapped in a ResourceSet: flate names the Kustomization around it as the parent
+jq -n -L "$root/tests/lint" 'include "case"; {changes: [
+    {kind: "ResourceSet", name: "tenants", new: {spec: {}}},
+    {kind: "ConfigMap", name: "a", from: "Kustomization/apps", to: "ResourceSet/tenants", old: {data: {a: "1"}}, new: {data: {a: "1"}}},
+    {kind: "PersistentVolumeClaim", name: "b", from: "Kustomization/apps", to: "ResourceSet/tenants", old: {spec: {}}, new: {spec: {}}}
+  ] | map(case_change | del(.cluster)), suppressed: []}' > wrapped.json
+KS_PRUNE=prune.json "$lib/flux-diff-comment.sh" wrapped.json 2> /dev/null
+check "shows a conversion to a ResourceSet in the row of its Kustomization" bash -c \
+  'grep -qxF "| \`flux-system/apps\` | — | — | 1 | 2 (2 moved in) | 2 moved out |" comment.md &&
+  grep -qxF -- "- 2 objects moved to \`ResourceSet flux-system/tenants\`" comment.md &&
+  grep -qF "| \`Kustomization flux-system/apps\` | \`removed\` | moves to \`ResourceSet flux-system/tenants\`, " comment.md && ! grep -q "^#### ResourceSets" comment.md'
 rm "$work/bin/flate"
 unset FLATE_LOG
 
