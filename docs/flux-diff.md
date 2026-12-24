@@ -351,8 +351,12 @@ keep only `Secret` in `helmrelease-skip-kinds` (this replaces the former job-lev
   request changes: an edited manifest under a Kustomization's path counts as shown,
   even when the same pull request also changes a shared base it uses.
 - A cluster applied from a parent of the `path` input, by an `OCIRepository`, a `Bucket` or
-  a `GitRepository` with another URL than this repository, has all its changed
-  Kustomizations listed as `source`, those the git diff shows included.
+  a `GitRepository` with another URL than this repository and not named
+  `flux-system/flux-system`, has all its changed Kustomizations listed as `source`, those the
+  git diff shows included.
+- A Kustomization that a ResourceSet or a chart generates is in no file, so its source is
+  unknown: with a path that exists in the repository, it counts as reading the pull request,
+  even when it reads another repository.
 - Under a Kustomization or a HelmRelease with `spec.kubeConfig`, only the objects it
   applies itself are diffed: what a Kustomization or HelmRelease among them deploys to the
   remote cluster is not. Run the action on the path of that cluster to review it.

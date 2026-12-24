@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # Usage: kustomization-scope.sh <ks.json> <pr-dir> <base-dir> [<cluster-path>]
 # Tells whether the pull request diff shows the rendered change of each Kustomization in
-# `flate diff ks -o json`. Prints {"<namespace>/<name>": {why, source}}, why being:
+# `flate diff ks -o json`, and of each one an object leaves for another producer. Prints
+# {"<namespace>/<name>": {why, source, path}}, the key starting with "<cluster> " when flate
+# reports several, why being:
 #   remote    it pulls a remote resource, component or base (URL, git remote)
 #   external  it reads another Flux source than the files of the pull request (see
 #             `checkout` below), or a path missing from the tree
 #   indirect  the pull request changes no file under its path (shared base, variable)
 #   edited    the pull request edits a kustomization file under its path beyond
-#             `images:` (components, patches, generators...), whose effect its diff hides
+#             `images:` (components, patches, generators...), whose effect its diff hides,
+#             or it no longer declares, at the same path, one an object leaves
 #   direct    the pull request only edits manifests or `images:` under its path, so its
 #             diff shows the change
 # The first that matches wins: a remote URL bump edits a file under the path too.
 # With <cluster-path>, Flux declarations are read only where that cluster's render goes,
 # so that a source another cluster of the repository declares does not count. The source
-# applying that path is the pull request's files to flate; without it, none is known to be.
+# applying that path is the pull request's files to flate; without it, only the
+# GitRepository flux-system/flux-system is known to be.
 # FLATE_SOURCE_ROOT is read as flate does.
 set -euo pipefail
 
@@ -142,14 +146,15 @@ declarations() {
 { declarations <<< "$read_paths"; declarations <<< "$base_paths"; } > "$work/declarations.json" # pull request, then base
 origin=$(git -C "$pr" remote get-url origin 2> /dev/null || true)
 
-# Where a Kustomization reads its files: checkout<TAB>source<TAB>directory when flate reads
-# them from the two trees, external<TAB>source when it does not on either side, nothing when
-# no tree declares the Kustomization. An object without a namespace matches any, a parent
-# kustomization.yaml may set it. Another cluster of the repository may declare one with the
-# same name: the one with the same path wins. The directory comes last: read with a tab IFS,
-# an empty field in the middle would shift the others.
-source_of() { # <namespace> <name> <path>
-  jq -rs --arg ns "$1" --arg name "$2" --arg path "$3" --arg cluster "$cluster" --arg origin "$origin" '
+# Where a Kustomization reads its files, separated by \x1f: "checkout" when flate reads them
+# from the two trees, "external" when it does not on either side, nothing when no tree
+# declares the Kustomization; its source; the directory of the checkout the source holds;
+# its spec.path in the base, or in the pull request for a new one; true when the pull request
+# keeps that path. An object without a namespace matches any, a parent kustomization.yaml may
+# set it. Another cluster of the repository may declare one with the same name: the one with
+# the same path wins.
+source_of() { # <namespace> <name> <path> <cluster>
+  jq -rs --arg ns "$1" --arg name "$2" --arg path "$3" --arg cluster "$4" --arg origin "$origin" '
     def norm: ltrimstr("./") | rtrimstr("/") | if . == "." then "" else . end;
     # Host and path of a git URL, whatever its scheme, user, port and .git suffix
     def repository: ascii_downcase | sub("^[a-z+]+://"; "") | sub("^[^/@]*@"; "") | sub(":[0-9]+/"; "/")
@@ -169,7 +174,10 @@ source_of() { # <namespace> <name> <path>
       | length > 0 and all(.[]; .source | same($id));
     # Directory of the checkout flate reads a declared source from, null when it fetches the
     # source or reads a commit of it
-    def checkout($all): mapped as $dir | ($dir != null or entry($all)) as $local | .spec as $spec
+    # flate takes the GitRepository flux-system/flux-system for the checkout, applied or not
+    def checkout($all): mapped as $dir
+      | ($dir != null or entry($all) or same({kind: "GitRepository", namespace: "flux-system", name: "flux-system"})) as $local
+      | .spec as $spec
       | if .kind == "GitRepository" then
           ($origin != "" and ($spec.url // "" | repository) == ($origin | repository)) as $same
           | ($spec.ref // {}) as $ref
@@ -183,15 +191,19 @@ source_of() { # <namespace> <name> <path>
         elif .kind == "Bucket" then
           if $local and ($spec.bucketName // "" | contains("/") | not) then $dir // "" else null end
         else null end;
-    [.[] | . as $all
+    # The pull request side, then the base one: null where the Kustomization is not declared
+    map(. as $all
       | [.[] | select(.kind == "Kustomization" and .name == $name and (.namespace == $ns or .namespace == ""))]
-      | sort_by([(.path | norm) != $path, .namespace != $ns])[0].source // empty
-      | . as $id | [$all[] | select(.kind != "Kustomization" and same($id)) | checkout($all)]
-      | {name: $id.name, dir: (if any(. == null) or $id.kind == "ExternalArtifact" then null
-          # A source no file declares is the checkout to flate
-          else .[0] // ($id | mapped) // "" end)}]
-    | (map(select(.dir == null)) + .)[0] // empty
-    | if .dir == null then ["external", .name] else ["checkout", .name, .dir] end | @tsv' "$work/declarations.json"
+      | sort_by([(.path | norm) != $path, .namespace != $ns])[0] | if . == null then null else
+          (.path | norm) as $applied | .source
+          | . as $id | [$all[] | select(.kind != "Kustomization" and same($id)) | checkout($all)]
+          | {name: $id.name, path: $applied, dir: (if any(. == null) or $id.kind == "ExternalArtifact" then null
+              # A source no file declares is the checkout to flate
+              else .[0] // ($id | mapped) // "" end)} end)
+    | (.[1] // .[0]).path as $applied | (.[0] != null and .[0].path == $applied) as $kept
+    | map(select(. != null)) | (map(select(.dir == null)) + .)[0] // empty
+    | [(if .dir == null then "external" else "checkout" end), .name, .dir // "", $applied, ($kept | tostring)]
+    | join("\u001f")' "$work/declarations.json"
 }
 
 # Whether the pull request changes a file under <path>, the repository root included
@@ -215,11 +227,20 @@ restructured() { # <path>
   return 1
 }
 
-jq -r '[if type == "array" then .[] else . end | .changes // [] | .[] | .parent
-  | select(.kind == "Kustomization")] | unique_by([.namespace, .name])[]
-  | [(.namespace // ""), .name, (.path // "" | ltrimstr("./") | rtrimstr("/") | if . == "." then "" else . end)] | @tsv' "$ks" |
-  while IFS=$'\t' read -r ns name path; do
-    IFS=$'\t' read -r from sname dir < <(source_of "$ns" "$name" "$path") || from='' sname='' dir=''
+# A Kustomization objects leave (producerChange, flate 0.8.1+) comes without its path, and is
+# also a parent when it keeps changes of its own
+jq -r '[if type == "array" then .[] else . end | (.cluster // "") as $cluster | .changes // [] | .[]
+    | (.parent + {left: false}), (.producerChange.from | objects | . + {left: true}) | select(.kind == "Kustomization")
+    | {cluster: $cluster, namespace: (.namespace // ""), name, path: (.path // ""), left}]
+  | group_by([.cluster, .namespace, .name])[]
+  | [.[0].cluster, .[0].namespace, .[0].name, (map(.path) | max), (any(.left) | tostring)] | join("\u001f")' "$ks" |
+  while IFS=$'\x1f' read -r of ns name shown left; do
+    path=${shown#./} path=${path%/}
+    if [[ $path == . ]]; then path=; fi
+    IFS=$'\x1f' read -r from sname dir applied kept < <(source_of "$ns" "$name" "$path" "${of:-$cluster}") ||
+      from='' sname='' dir='' applied='' kept=''
+    if [[ -z $shown ]]; then path=$applied; fi
+    if [[ -z $shown && -n $from ]]; then shown=${applied:-.}; fi
     if [[ -n $dir ]]; then path=$dir${path:+/$path}; fi
     # Whole output first: `head` closing the pipe early would kill the script under pipefail
     remote=$({ remotes "$pr" "$path" 0; remotes "$base" "$path" 0; } | sed -n 1p)
@@ -234,8 +255,16 @@ jq -r '[if type == "array" then .[] else . end | .changes // [] | .[] | .parent
       why=indirect source=
     elif restructured "$path"; then
       why=edited source=
+    # Generated by a ResourceSet or a chart, from a source no file names: at the root, any
+    # changed file would count as its own
+    elif [[ -z $from && -z $path ]]; then
+      why=indirect source=
+    # Renamed, removed or pointed elsewhere: the diff shows it, not the objects it leaves
+    elif [[ $left == true && $kept != true ]]; then
+      why=edited source=
     else
       why=direct source=
     fi
-    jq -n --arg k "$ns/$name" --arg why "$why" --arg source "$source" '{($k): {why: $why, source: $source}}'
+    jq -n --arg k "${of:+$of }$ns/$name" --arg why "$why" --arg source "$source" --arg path "$shown" \
+      '{($k): {why: $why, source: $source, path: $path}}'
   done | jq -s 'add // {}'
