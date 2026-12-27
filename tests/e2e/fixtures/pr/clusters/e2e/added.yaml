@@ -1,0 +1,13 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: added
+  namespace: flux-system
+spec:
+  interval: 1h
+  path: ./apps/added
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system

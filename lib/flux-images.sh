@@ -3,19 +3,25 @@
 # Reads `flate diff -o json` outputs and writes targets.json for cve.sh: every image the
 # PR adds, paired with the image of the same repository it replaces when that one is
 # unambiguous. Writes notes.md for the report (incomplete render, images without a
-# baseline, images over MAX_IMAGES), empty when there is none.
+# baseline, images over MAX_IMAGES), empty when there is none. The .err file flate.sh leaves
+# next to each output tells the renders cut short, see flate-notes.sh.
 set -euo pipefail
 
 : "${MAX_IMAGES:=20}" "${PARTIAL:=}" "${RUN_URL:=}"
 
-# A file is empty when flate short-circuits identical trees, an array for multi-cluster repos
-jq -s 'map(if type == "array" then .[] else . end)
-  | {changes: map(.changes // [] | .[]), suppressed: map(.suppressed // [] | .[])}' "$@" > diff-normalized.json
+lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+jq -s -L "$lib" 'include "flate-diff"; flate_diff' "$@" > diff-normalized.json
 
 jq --argjson max "$MAX_IMAGES" '
+  # An image a CR splits over repository, image and version, as `flate get images` joins them.
+  # Nothing for an image that is a reference already, or when the result is not one (a URL)
+  def joined: select([.repository, .image, .version] | all(type == "string" and . != ""))
+    | select(.image | test("[/:@]") | not)
+    | "\(.repository)/\(.image)\(if .version | startswith("sha256:") then "@" else ":" end)\(.version)"
+    | select(test("^[\\w.-]+(:[0-9]+)?(/[a-z0-9._-]+)+(:\\w[\\w.-]*)?(@sha256:[0-9a-f]{64})?$"));
   # Image fields only: container specs, plus the image/imageName of operator CRs
-  def refs: [.. | objects | to_entries[] | select(.key == "image" or .key == "imageName")
-    | .value | strings | select(test("^\\S+[:@][^\\s/]+$"))];
+  def refs: [.. | objects | .image, .imageName, joined
+    | strings | select(test("^\\S+[:@][^\\s/]+$"))];
   def repo: sub("@.*$"; "") | sub(":[^:/]*$"; "");
   def shown($repo): .[($repo | length):] | ltrimstr(":") | sub("sha256:(?<d>[0-9a-f]{7})[0-9a-f]*"; "\(.d)");
   # Pairs each removed and added ref of one repository, when it is the only one on each side
@@ -42,12 +48,16 @@ jq --argjson max "$MAX_IMAGES" '
 
 jq '.targets' images.json > targets.json
 
-jq -r --arg partial "$PARTIAL" --arg run "$RUN_URL" --slurpfile images images.json '
+"$lib/flate-notes.sh" "$@" > flate-notes.json
+jq -r -L "$lib" --arg partial "$PARTIAL" --arg run "$RUN_URL" --slurpfile images images.json --slurpfile notes flate-notes.json '
+  include "flate-diff";
   def id: if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end;
-  (if $partial != "" or .suppressed != [] then
+  $notes[0].incomplete as $incomplete
+  | (if $partial != "" or .suppressed != [] or $incomplete != [] then
     "> [!WARNING]",
     "> Some resources failed to render, so their images may be missing: see the [run logs](\($run)).",
-    (.suppressed[] | ">", "> - `\(.parent | id)`: \(.reason | gsub("\n"; " "))")
+    (if $incomplete != [] then ">", ($incomplete[] | "> - \(.)") else empty end),
+    (.suppressed[] | ">", "> - `\(.parent | id)`: \(.reason // "" | code_span)")
   else empty end),
   ($images[0].ambiguous[] | "", "`\(.)`: several versions changed at once, scanned without the image each replaces."),
   (if $images[0].skipped > 0 then "", "\($images[0].skipped) more image(s) not scanned." else empty end)' \

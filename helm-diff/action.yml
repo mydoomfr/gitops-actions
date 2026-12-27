@@ -34,6 +34,11 @@ inputs:
       render without, with a warning, instead of failing: a substituteFrom or valuesFrom
       object created in the cluster, a source whose credentials CI lacks. Empty to fail.
     default: ""
+  timeout:
+    description: >-
+      Seconds each flate run may take, up to three per pull request. A run cut short leaves the
+      diff incomplete, as the comment then says; the check fails when it is the HelmRelease one.
+    default: "120"
   comment-when-unchanged:
     description: >-
       Post a comment saying so when nothing renders differently, "false" to only refresh
@@ -74,11 +79,15 @@ runs:
         SKIP_KINDS: ${{ inputs.kustomization-skip-kinds }}
         HR_SKIP_KINDS: ${{ inputs.helmrelease-skip-kinds }}
         ALLOW_MISSING_KINDS: ${{ inputs.allow-missing-kinds }}
+        RENDER_TIMEOUT: ${{ inputs.timeout }}
       run: |
         dir=$RUNNER_TEMP/flux-diff
         mkdir -p "$dir"
         : > "$dir/ks.json"
-        unset FLATE_BASE # exported by the flate action, mutually exclusive with --path-orig
+        # Left by another cluster rendered in the same job
+        rm -f "$dir/ks.err" "$dir/noop" "$dir/note-only"
+        pr=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" pr "$CLUSTER_PATH" base)
+        base=$("$GITHUB_ACTION_PATH/../lib/flux-entry.sh" base "$CLUSTER_PATH" pr)
         args=()
         if [[ -n $ALLOW_MISSING_KINDS ]]; then args+=(--allow-missing-kinds "$ALLOW_MISSING_KINDS"); fi
         # Render failures still print the other changes, with the failed producers under .suppressed
@@ -87,21 +96,23 @@ runs:
         if [[ -z ${FLATE_SKIP_KINDS:-} || $HR_SKIP_KINDS != Secret,CustomResourceDefinition ]]; then
           hr_args+=(--skip-kinds "$HR_SKIP_KINDS")
         fi
-        flate diff hr ${hr_args[@]+"${hr_args[@]}"} --path "pr/$CLUSTER_PATH" --path-orig "base/$CLUSTER_PATH" -o json > "$dir/hr.json" ||
-          echo "partial=true" >> "$GITHUB_OUTPUT"
+        "$GITHUB_ACTION_PATH/../lib/flate.sh" "$dir/hr" diff hr ${hr_args[@]+"${hr_args[@]}"} \
+          --path "$pr" --path-orig "$base" || echo "partial=true" >> "$GITHUB_OUTPUT"
         # A separate run, not `diff all`: a Kustomization failure stays a warning, --skip-kinds spares HelmReleases
         if [[ $KUSTOMIZATIONS != none ]]; then
-          if ! flate diff ks "${args[@]}" --skip-kinds "$SKIP_KINDS" --path "pr/$CLUSTER_PATH" --path-orig "base/$CLUSTER_PATH" \
-            -o json > "$dir/ks.json"; then
+          if ! "$GITHUB_ACTION_PATH/../lib/flate.sh" "$dir/ks" diff ks "${args[@]}" --skip-kinds "$SKIP_KINDS" \
+            --path "$pr" --path-orig "$base"; then
             # Only a warning: a Kustomization flate cannot render must not fail the HelmRelease check
             echo "::warning::flate could not render every Kustomization, see the comment and the logs above"
             echo "ks-partial=true" >> "$GITHUB_OUTPUT"
           fi
           "$GITHUB_ACTION_PATH/../lib/kustomization-scope.sh" "$dir/ks.json" "$PWD/pr" "$PWD/base" "$CLUSTER_PATH" > "$dir/scope.json"
           # The prune setting of the Kustomizations removing an object, for the lint
-          "$GITHUB_ACTION_PATH/../lib/kustomization-prune.sh" "$dir/ks.json" "pr/$CLUSTER_PATH" ${args[@]+"${args[@]}"} \
+          "$GITHUB_ACTION_PATH/../lib/kustomization-prune.sh" "$dir/ks.json" "$pr" ${args[@]+"${args[@]}"} \
             > "$dir/kustomizations.json"
         fi
+        # Leave the checkouts as they were for the next steps
+        for tree in pr base; do "$GITHUB_ACTION_PATH/../lib/flux-entry.sh" "$tree"; done
 
     - name: Comment on the pull request
       shell: bash
@@ -143,7 +154,11 @@ runs:
         else
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
         fi
-        "$lib/pr-comment.sh" "$MARKER" comment.md
+        if ! "$lib/pr-comment.sh" "$MARKER" comment.md; then
+          # Nor must a warning alone, without a change to review
+          [[ -f note-only ]] || exit 1
+          echo "::warning::could not post the Flux diff comment"
+        fi
 
     - name: Fail on incomplete render
       if: ${{ steps.diff.outputs.partial }}
