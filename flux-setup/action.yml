@@ -47,11 +47,11 @@ runs:
         PATTERN: ${{ inputs.sops-values-pattern }}
       run: '"$GITHUB_ACTION_PATH/../lib/sops-placeholders.sh" "$PATTERN" pr base'
 
-    - uses: home-operations/flate/action@90cd40f400e6c81eda8aaac2be9766e9181790fc # v0.8.3
+    - uses: home-operations/flate/action@6049081f759d84ce77f8d15d3fbd865a8361c677 # v0.8.4
       with:
         # github.action_ref is empty in a nested composite, so without this input the
         # action installs the latest binary whatever the SHA pin. Renovate bumps both.
-        version: 0.8.3
+        version: 0.8.4
 
     - name: Declare CRD APIs
       shell: bash
