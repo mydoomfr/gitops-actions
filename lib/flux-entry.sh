@@ -7,7 +7,11 @@
 # path, flate 0.8.1+ loses the Kustomizations, without an error, when that folder's
 # kustomization.yaml has patches, may loop forever, and takes subdirectories for other
 # clusters. Before 0.8.1, flate given the folder loses the changes: change both together.
-# Three layouts need a gotk-sync.yaml outside the cluster path, in <tree>/.flux-entry:
+# Four layouts need a gotk-sync.yaml outside the cluster path, in <tree>/.flux-entry:
+# - the folder's kustomization.yaml has patches, none on the sync: from the folder, `flate diff all`
+#   shows nothing when the pull request leaves the cluster path as it is. But when it edits these
+#   patches, or a kustomization.yaml above, the folder is right: from the copy, charts go missing
+#   or objects look added;
 # - the kustomization.yaml of the cluster path has patches, that of the folder has none: flate
 #   loses the Kustomizations from either;
 # - the sync only applies a directory below: the same, when the folder has patches;
@@ -98,6 +102,43 @@ unsynced() { # <dir> <path>
     | all(.[]; all(.[]; type == "string")) and length == (unique | length)' > /dev/null 2>&1
 }
 
+# Whether the kustomization files of <folder> and of the directories above, with the patches they
+# read, are the same in the other tree
+unchanged() { # <folder> <other tree>
+  local dir=$1 file other patch
+  [[ -n $2 ]] || return 1
+  while :; do
+    file=$(kustomization "$dir") other=$(kustomization "$2${dir#"$tree"}")
+    [[ ${file#"$tree"} == "${other#"$2"}" ]] && { [[ -z $file ]] || cmp -s "$file" "$other"; } || return 1
+    while read -r patch; do
+      [[ ! -f $dir/$patch ]] || cmp -s "$dir/$patch" "$2${dir#"$tree"}/$patch" || return 1
+    done < <([[ -z $file ]] || json "$file" | jq -r '(.patches[]?, .patchesJson6902[]? | .path // empty), .patchesStrategicMerge[]?')
+    [[ $dir != "$tree" ]] || return 0
+    dir=${dir%/*}
+  done
+}
+
+# Whether the patches of <folder> leave its sync as it is, such as those on the controllers: a
+# copy would lose the others, a postBuild for one. False when in doubt
+spares_sync() { # <folder>
+  local file patch
+  file=$(kustomization "$1")
+  json "$file" | jq -e 'all(.components, .replacements, .vars, .crds, .configurations, .transformers, .namespace,
+    .namePrefix, .nameSuffix, [.labels[]?.fields // []][]; . // [] | length == 0)' > /dev/null 2>&1 || return 1
+  {
+    json "$file" | jq -c '(.patches[]? | select(.target)), .patchesJson6902[]? | .target.kind // ""'
+    # Without a target, a patch names its object itself, inline or in a file
+    while read -r patch; do
+      patch=$(jq -r . <<< "$patch")
+      if [[ -f $1/$patch ]]; then patch=$(< "$1/$patch"); fi
+      yq -o json -I0 --no-doc '.kind // ""' <<< "$patch" 2> /dev/null | grep . || echo '""'
+    done < <(json "$file" | jq -c '(.patches[]? | select(.target | not) | .path // .patch // ""), .patchesStrategicMerge[]?')
+  } | jq -se '
+    # kustomize matches the kind of a target as a whole regular expression, and any kind without one
+    all(.[]; . as $kind | $kind != "" and all("Kustomization", "GitRepository", "OCIRepository", "Bucket";
+      test("^(?:\($kind))$") | not))' > /dev/null 2>&1
+}
+
 # Sets whole and part, the first folders of <tree> whose sync applies the cluster path as such
 find_sync() { # <tree>
   local sync folder
@@ -151,7 +192,13 @@ if [[ -n $whole ]]; then
   # From the cluster path up: the sync may apply a parent directory
   dir=$entry
   until patched "$dir" || [[ $dir == "$tree" ]]; do dir=${dir%/*}; done
-  if patched "$dir" && ! patched "$whole"; then own_entry < "$whole/gotk-sync.yaml"; else entry=$whole; fi
+  if patched "$whole"; then
+    if unchanged "$whole" "${3:-}" && spares_sync "$whole"; then own_entry < "$whole/gotk-sync.yaml"; else entry=$whole; fi
+  elif patched "$dir"; then
+    own_entry < "$whole/gotk-sync.yaml"
+  else
+    entry=$whole
+  fi
 elif [[ -n $part ]]; then
   own_entry < "$part/gotk-sync.yaml"
 elif unsynced "$entry" "$cluster" && { [[ -z ${3:-} ]] || in_one_piece "$3"; }; then

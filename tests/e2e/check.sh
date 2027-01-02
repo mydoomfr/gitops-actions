@@ -132,6 +132,20 @@ for tree in pr base; do
   (cd "$tree" && printf '/*\n' && printf '!/%s\n' * && echo .sops.yaml) > sourceignore && mv sourceignore "$tree/.sourceignore"
 done
 layout "no sync in git"
+# A bootstrap that only patches its controllers, and a pull request that leaves the cluster path as
+# it is: from the bootstrap folder, diff all shows nothing, without an error, when it runs first
+mkdir "$work/controllers" && cd "$work/controllers"
+"$here/setup.sh"
+cp -R base/clusters/e2e/. pr/clusters/e2e/ && rm pr/clusters/e2e/added.yaml
+for tree in pr base; do
+  yq -i '.patches = [{"target": {"kind": "Deployment"}, "patch": "- {op: add, path: /spec/replicas, value: 2}"}]' \
+    "$tree/clusters/e2e/flux-system/kustomization.yaml"
+done
+# An empty cache: flate gets it right once another command has filled it
+check "patched controllers: runs the images step" env FLATE_CACHE_DIR="$PWD/cache" "$here/render.sh" flux-images "$PWD"
+check "patched controllers: renders without error" bash -c '! grep "partial=true" outputs'
+check "patched controllers: renders the same changes, but the Kustomization no longer added" \
+  diff -u <(changes "$all" | grep -v '^added \|^flux-system Kustomization added ') <(changes flux-images/all.json)
 
 echo "# What flate only says on stderr"
 # flate does not promise to keep the text flate-notes.sh reads: a reworded warning must fail
