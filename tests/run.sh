@@ -469,6 +469,39 @@ printf '%s\n' 'resources: [flux-system]' "$patches" | tee own/clusters/a/kustomi
 echo "$patches" >> own/clusters/a/flux-system/kustomization.yaml
 check "enters a patched folder, whose patches may be on the sync" \
   test "$("$lib/flux-entry.sh" own clusters/a)" = own/clusters/a/flux-system
+# A patched folder: a copy of the sync when nothing is lost with it
+folder() { # <expected entry> <description> <patches> [edit of the other tree]
+  rm -rf ours theirs
+  bootstrap ours/clusters/a/flux-system ./clusters/a
+  printf '%s\n' "$3" >> ours/clusters/a/flux-system/kustomization.yaml
+  printf '%s\n' 'kind: Deployment' 'metadata: {name: a}' > ours/clusters/a/flux-system/controller.yaml
+  printf '%s\n' 'kind: Deployment' '---' "kind: 'Kustomization'" > ours/clusters/a/flux-system/sync.yaml
+  cp -R ours theirs
+  (cd theirs/clusters/a && eval "${4:-}")
+  check "$2" test "$("$lib/flux-entry.sh" ours clusters/a theirs)" = "ours/$1"
+}
+copy() { folder .flux-entry "$@"; }
+stay() { folder clusters/a/flux-system "$@"; }
+controllers='patches: [{target: {kind: Deployment}, path: controller.yaml}]'
+copy "copies the sync of a folder that patches its controllers" "$controllers"
+copy "takes the kind of a target for a regular expression" 'patches: [{target: {kind: "Deployment|Service"}, patch: a}]'
+copy "reads the kind of an inline patch" $'patches:\n  - patch: |\n      kind: Deployment\n      metadata: {name: a}'
+copy "reads the kind of a patch file" 'patches: [{path: controller.yaml}]'
+copy "reads the kind of a strategic merge patch" 'patchesStrategicMerge: [controller.yaml]'
+copy "copies the sync of a folder that mirrors its images" 'images: [{name: a, newName: b}]'
+copy "copies it when the cluster path changes next to the folder" "$controllers" 'echo "a: b" > app.yaml'
+copy "copies it when the controllers change" "$controllers" 'echo "a: b" > flux-system/gotk-components.yaml'
+stay "keeps the patches on the sync" 'patches: [{target: {kind: Deployment}, patch: a}, {target: {kind: Kustomization}, patch: a}]'
+stay "keeps a patch whose expression matches the sync" 'patches: [{target: {kind: ".*"}, patch: a}]'
+stay "keeps a patch on any kind" 'patches: [{target: {name: flux-system}, patch: a}]'
+stay "keeps a patch on the source of the sync" 'patchesJson6902: [{target: {kind: GitRepository, name: a}, path: a}]'
+stay "keeps a patch file with the sync in a second document" 'patches: [{path: sync.yaml}]'
+stay "keeps a patch it cannot read" 'patches: [{path: ../none.yaml}]'
+stay "keeps a folder with a component" "$controllers"$'\ncomponents: [../a]'
+stay "enters the folder whose patches differ" "$controllers" 'echo "# a" >> flux-system/kustomization.yaml'
+stay "enters the folder whose patch file differs" "$controllers" 'echo "# a" >> flux-system/controller.yaml'
+stay "enters the folder when the kustomization.yaml above differs" "$controllers" 'echo "resources: [flux-system]" > kustomization.yaml'
+stay "enters the folder when the other tree has no cluster" "$controllers" 'rm -r flux-system'
 bootstrap parent/clusters/a/flux-system ./clusters
 printf '%s\n' 'resources: [a]' "$patches" > parent/clusters/kustomization.yaml
 own "sees the patches of the parent directory the sync applies" parent
